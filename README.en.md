@@ -2,7 +2,7 @@
 
 Sift is a local file organizer for Windows x64. It can read a title from a scan, turn a name like `004.pdf` into a useful filename, and move it next to the rest of the project. The original name stays searchable in your history.
 
-[Get Sift](https://github.com/zep4yrs/sift/releases/latest) · [CNB](https://cnb.cool/feng-qiao/sift) · [Try the walkthrough](https://work.feng-qiao.top/en/works/sift) · [中文](README.md)
+[Get Sift](https://github.com/zep4yrs/sift/releases/latest) · [CNB downloads](https://cnb.cool/feng-qiao/sift/-/releases) · [Try the walkthrough](https://work.feng-qiao.top/en/works/sift) · [中文](README.md)
 
 ![Sift showing the six file types and a renamed exam paper](docs/screens/10-auto.png)
 
