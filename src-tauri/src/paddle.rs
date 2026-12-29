@@ -146,7 +146,7 @@ fn decode(raw: &[f32]) -> Result<Heading> {
     let mut total = 0.;
     let mut count = 0;
     let mut prev = 0;
-    for row in raw.chunks_exact(CLASSES) {
+    for row in raw.as_chunks::<CLASSES>().0 {
         let mut best = 0;
         for j in 1..CLASSES {
             if row[j] > row[best] {

@@ -24,12 +24,15 @@ mod local {
                 p.map(move |_| name)
             });
         names
-            .zip(VECTORS.chunks_exact(4 * N))
+            .zip(VECTORS.as_chunks::<{ 4 * N }>().0)
             .map(|(n, buf)| {
                 (
                     n,
-                    buf.chunks_exact(4)
-                        .map(|part| f32::from_le_bytes(part.try_into().unwrap()))
+                    buf.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(f32::from_le_bytes)
                         .collect(),
                 )
             })

@@ -149,7 +149,7 @@ fn frame(ext: &str, bytes: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(8 + (w * rows * 3) as usize);
     out.extend_from_slice(&w.to_le_bytes());
     out.extend_from_slice(&rows.to_le_bytes());
-    for p in bgra.chunks_exact(4) {
+    for p in bgra.as_chunks::<4>().0 {
         out.extend_from_slice(&[p[2], p[1], p[0]])
     }
     Ok(out)

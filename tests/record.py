@@ -1,5 +1,5 @@
 """Record the native debug WebView with a disposable profile. No desktop capture."""
-import base64, tempfile, time, subprocess, json, sys
+import base64, tempfile, time, subprocess, json, sys, os
 from pathlib import Path
 from desktop import ROOT, OUT, open_test, sync_playwright, expect, setup_mixed
 def run():
@@ -7,7 +7,7 @@ def run():
     mixed="--groups" in sys.argv
     dest=ROOT/"release"/version/("拾序-分组校验与撤销.mp4" if mixed else "拾序-自动归档与撤销.mp4")
     dest.parent.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="SiftTour-",dir=OUT,ignore_cleanup_errors=True) as folder,sync_playwright() as pw:
+    with tempfile.TemporaryDirectory(prefix="SiftTour-",dir=os.environ.get("SIFT_RECORD_DIR"),ignore_cleanup_errors=True) as folder,sync_playwright() as pw:
         root=Path(folder)
         proc,browser,p=open_test(root,pw.chromium)
         buttons=lambda name:p.get_by_role("button",name=name,exact=True).first
