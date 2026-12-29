@@ -81,6 +81,12 @@ npm test 包含 TypeScript、前端构建、Rust 格式检查、Clippy、默认�
 | scripts/archives.py | 用 Python 3.11+ 为两个版本生成免安装压缩包、源码快照和 SHA-256 清单。增强包单独保留。 |
 | tests/bench_headings.py | 用临时排版的合成标题测试发布程序，记录耗时和进程工作集。需要 Pillow、psutil 和本机中文字体。 |
 
+## 发行与校验
+
+当前版本的[发行说明](docs/releases/0.1.1/README.md)和[校验清单](docs/releases/0.1.1/SHA256SUMS.txt)随源码保存。在 Windows 中用 `Get-FileHash -Algorithm SHA256 文件名` 核对下载文件。两处发行页使用同一套附件。
+
+维护者先核对版本号、更新发行清单，运行 `node scripts/mirror-release.mjs check`。GitHub 发行版公开后，再向 CNB 推送同一版本标签。CNB 逐项比对标签中的 SHA-256，先发布四个 Windows 包与两段演示，再单独校验和上传可选视觉包。
+
 ## 实现索引
 
 - src/Ring.tsx 和 src/Home.tsx 用 Canvas 绘制四圈程序化刻度。标题、计数、近期操作和资料分组来自后端快照。窗口隐藏或选择减少动态效果时降低绘制开销。

@@ -9,6 +9,7 @@ src-tauri/models/ppocr-keys.txt -text -whitespace
 src-tauri/THIRD-PARTY.txt -whitespace
 LICENSE text eol=lf
 NOTICE.txt text eol=lf
+docs/releases/*/SHA256SUMS.txt -text -whitespace
 src-tauri/models/vocab.txt -text
 src-tauri/models/vision-b3.tsv text eol=lf
 src-tauri/models/references.tsv text eol=lf

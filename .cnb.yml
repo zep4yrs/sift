@@ -4,8 +4,42 @@ main:
         image: node:24-bookworm
       stages:
         - name: Verify source and model files
-          script: node scripts/verify-source.mjs
+          script: node scripts/verify-source.mjs && node scripts/mirror-release.mjs check
         - name: Install locked dependencies
           script: npm ci --no-audit --no-fund --registry=https://registry.npmmirror.com
         - name: Type-check and build the desktop frontend
           script: npm run build
+
+# First publish GitHub assets, then push the matching version tag to CNB.
+$:
+  tag_push:
+    - docker:
+        image: node:24-bookworm
+      stages:
+        - name: Check the release tag and notes
+          script: node scripts/mirror-release.mjs prepare
+        - name: Publish release notes
+          type: git:release
+          options:
+            title: "拾序 · Sift ${CNB_BRANCH}"
+            descriptionFromFile: artifacts/release.md
+            overlying: true
+            latest: true
+        - name: Verify desktop downloads against the tagged manifest
+          script: node scripts/mirror-release.mjs desktop
+        - name: Publish Windows packages and recordings
+          image: cnbcool/attachments:latest
+          settings:
+            tag: ${CNB_BRANCH}
+            ttl: 0
+            attachments:
+              - "./artifacts/desktop/*"
+        - name: Verify the optional GLM-OCR pack
+          script: node scripts/mirror-release.mjs vision
+        - name: Publish the optional GLM-OCR pack
+          image: cnbcool/attachments:latest
+          settings:
+            tag: ${CNB_BRANCH}
+            ttl: 0
+            attachments:
+              - "./artifacts/vision/*.zip"
