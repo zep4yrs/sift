@@ -2,7 +2,7 @@
 
 **让刚下载的文件有个好名字，也有个找得到的位置。**
 
-拾序是一款 Windows 本地文件整理工具。先确认要观察的位置和文件去向，再给它几个样例。遇到 `004.pdf` 这样的名字，它可以在本机识别标题，把文件改成 `年度报告.pdf`，和前几份试卷放在一起。用旧名也能搜到归档记录。
+拾序是一款 Windows 本地文件整理工具。先确认要观察的位置和文件去向，再给它几个样例。遇到 `004.pdf` 这样的名字，它可以在本机识别标题，把文件改成 `年度报告.pdf`，和前几年的年度报告放在一起。用旧名也能搜到归档记录。
 
 [下载 Windows 版](https://github.com/zep4yrs/sift/releases/latest) · [CNB 镜像](https://cnb.cool/feng-qiao/sift) · [产品演示](https://work.feng-qiao.top/zh/works/sift) · [使用手册](docs/使用说明.md) · [English](README.en.md)
 
