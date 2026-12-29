@@ -1,0 +1,11 @@
+main:
+  push:
+    - docker:
+        image: node:24-bookworm
+      stages:
+        - name: Verify source and model files
+          script: node scripts/verify-source.mjs
+        - name: Install locked dependencies
+          script: npm ci --no-audit --no-fund --registry=https://registry.npmmirror.com
+        - name: Type-check and build the desktop frontend
+          script: npm run build

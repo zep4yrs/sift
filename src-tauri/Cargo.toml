@@ -1,0 +1,53 @@
+[package]
+name = "sift"
+version = "0.1.1"
+edition = "2021"
+rust-version = "1.88"
+build = "build.rs"
+default-run = "sift"
+description = "拾序 · Sift 本地智能文件归档"
+authors = ["枫桥 (zep4yrs)"]
+license = "GPL-3.0-only"
+repository = "https://github.com/zep4yrs/sift"
+homepage = "https://work.feng-qiao.top/zh/works/sift"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+rfd = { version = "0.16", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+anyhow = "1"
+blake3 = "1"
+regex = "1"
+uuid = {version = "1", features = ["v4"] }
+dirs = "6"
+encoding_rs = "0.8"
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+quick-xml = "0.39"
+windows = { version = "0.62", features = ["Foundation", "Data_Pdf", "Storage", "Storage_Streams", "Globalization", "Graphics_Imaging", "Media_Ocr", "Win32_System_WinRT", "Win32_System_Com", "Win32_System_Threading", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_IO"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading", "Win32_System_SystemServices", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+incremental = true
+
+[profile.release]
+codegen-units = 16
+strip = true
+panic = "abort"
+opt-level = "s"
+
+[features]
+default = ["semantic", "paddle"]
+paddle = ["windows/AI_MachineLearning", "windows/Win32_System_WinRT_ML"]
+semantic = ["windows/AI_MachineLearning", "windows/Win32_System_WinRT_ML"]
+custom-protocol = ["tauri/custom-protocol"]

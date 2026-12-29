@@ -1,0 +1,133 @@
+{
+  "samples": [
+    {
+      "expected": "大学物理实验报告",
+      "actual": "大学物理实验报告",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.9,
+      "cpu_s": 0.906,
+      "peak_process_mib": 157.2
+    },
+    {
+      "expected": "秋季项目评审会议纪要",
+      "actual": "秋季项目评审会议纪要",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.921,
+      "cpu_s": 0.906,
+      "peak_process_mib": 156.2
+    },
+    {
+      "expected": "上海出差交通费报销单",
+      "actual": "上海出差交通费报销单",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.909,
+      "cpu_s": 0.891,
+      "peak_process_mib": 157.2
+    },
+    {
+      "expected": "高等数学期末模拟试卷 B 卷",
+      "actual": "高等数学期末模拟试卷B 卷",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.919,
+      "cpu_s": 0.969,
+      "peak_process_mib": 157.0
+    },
+    {
+      "expected": "第三届大学生数学建模竞赛报名表",
+      "actual": "第三届大学生数学建模竞赛报名表",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.919,
+      "cpu_s": 0.938,
+      "peak_process_mib": 157.1
+    },
+    {
+      "expected": "城际列车乘车信息表",
+      "actual": "城际列车乘车信息表",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.887,
+      "cpu_s": 0.922,
+      "peak_process_mib": 156.2
+    },
+    {
+      "expected": "应届毕业生个人求职履历",
+      "actual": "应届毕业生个人求职履历",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.965,
+      "cpu_s": 0.984,
+      "peak_process_mib": 157.3
+    },
+    {
+      "expected": "北辰计划产品需求说明书",
+      "actual": "北辰计划产品需求说明书",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 1.022,
+      "cpu_s": 0.969,
+      "peak_process_mib": 157.2
+    },
+    {
+      "expected": "微积分复习讲义",
+      "actual": "微积分复习讲义",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.911,
+      "cpu_s": 0.938,
+      "peak_process_mib": 157.2
+    },
+    {
+      "expected": "样本房屋租赁协议",
+      "actual": "样本房屋租赁协议",
+      "ok": true,
+      "agreement": true,
+      "source": "图片 · PP-OCRv6 与 Windows 识别一致",
+      "wall_s": 0.959,
+      "cpu_s": 0.938,
+      "peak_process_mib": 157.0
+    }
+  ],
+  "exact_count": 10,
+  "confirmed": 10,
+  "wrong_agreement": 0,
+  "median_s": 0.919,
+  "peak_mib": 157.3,
+  "median_cpu_s": 0.938,
+  "version": "0.1.1",
+  "exe_sha256": "8a0b6c2a90e6634e8eaad2933e5e1a66c159ed336130e69e20168874e3840377",
+  "pdf_default": {
+    "wall_s": 1.627,
+    "cpu_s": 1.562,
+    "peak_process_mib": 183.7
+  },
+  "pdf_lite": {
+    "wall_s": 1.002,
+    "cpu_s": 0.859,
+    "peak_process_mib": 95.2
+  },
+  "frame": {
+    "wall_s": 0.727,
+    "cpu_s": 0.641,
+    "peak_process_mib": 63.1
+  },
+  "glm": {
+    "wall_s": 7.539,
+    "cpu_s": 23.359,
+    "peak_process_mib": 1248.6,
+    "text": "线性代数期末模拟试卷 D 卷"
+  }
+}

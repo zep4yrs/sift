@@ -1,0 +1,26 @@
+name: 问题反馈 · Bug report
+description: 报告分类、归档、撤销或界面问题。请只提交脱敏样例。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: 请用虚构文件名复现。不要上传原始文档、个人路径、截图中的账号、SQLite 数据库或未经检查的日志。
+  - type: input
+    id: environment
+    attributes:
+      label: 软件版本、标准版或 Lite、Windows 版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤和模拟文件名
+      description: 请写明整理模式、内容识别开关及文件来源。故障涉及数据移动时，先暂停整理并保留原件。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 预期结果和实际结果
+    validations:
+      required: true

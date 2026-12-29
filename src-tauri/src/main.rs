@@ -1,0 +1,566 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use anyhow::{ensure, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sift::{engine::Engine, guard, lab, model::*, reader};
+use std::{
+    collections::HashSet,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager,
+};
+use tauri_plugin_autostart::ManagerExt;
+struct Session {
+    engine: Engine,
+    data: PathBuf,
+    allowed: HashSet<String>,
+}
+impl Session {
+    fn new(engine: Engine, data: PathBuf) -> Self {
+        let mut session = Self {
+            engine,
+            data,
+            allowed: HashSet::new(),
+        };
+        session.refresh();
+        session
+    }
+    fn refresh(&mut self) {
+        self.allowed.clear();
+        for p in &self.engine.places {
+            if p.available {
+                self.allowed.insert(key(&p.path));
+            }
+        }
+        if let Some(a) = self.engine.active.as_ref() {
+            self.allowed.extend(a.config.sources.iter().map(|p| key(p)));
+            self.allowed
+                .extend(a.config.routes.iter().map(|p| key(&p.root)));
+            self.allowed
+                .extend(a.config.topics.iter().map(|t| key(&t.root)));
+        }
+        if let Ok(Some(d)) = self.engine.db.get::<Draft>("draft") {
+            self.allowed.extend(d.config.sources.iter().map(|p| key(p)));
+            self.allowed
+                .extend(d.config.routes.iter().map(|r| key(&r.root)));
+            self.allowed
+                .extend(d.config.topics.iter().map(|r| key(&r.root)));
+        }
+    }
+    fn permitted(&self, c: &Config) -> Result<()> {
+        for p in c
+            .sources
+            .iter()
+            .chain(c.routes.iter().filter(|r| r.enabled).map(|r| &r.root))
+            .chain(c.topics.iter().filter(|t| t.enabled).map(|t| &t.root))
+        {
+            ensure!(
+                self.allowed.contains(&key(p)),
+                "请用系统文件夹选择器授权一个位置"
+            );
+            if self.engine.lab.is_none() {
+                ensure!(
+                    !child_of(p, &self.data) && !child_of(&self.data, p),
+                    "应用数据区域受保护，请另选位置"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone)]
+struct Controls {
+    session: Arc<Mutex<Session>>,
+    signals: Arc<Mutex<(Arc<AtomicBool>, Arc<AtomicBool>)>>,
+    hide: Arc<AtomicBool>,
+}
+impl Controls {
+    fn sync(&self, engine: &Engine) {
+        if let Ok(mut s) = self.signals.lock() {
+            *s = (engine.stop.clone(), engine.cancel.clone())
+        }
+        self.hide.store(
+            engine.active.as_ref().is_some_and(|a| a.config.tray),
+            Ordering::Release,
+        );
+    }
+    fn interrupt(&self, paused: bool) {
+        if let Ok(s) = self.signals.lock() {
+            if paused {
+                s.0.store(true, Ordering::Release)
+            }
+            s.1.store(true, Ordering::Release);
+        }
+    }
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Op {
+    State,
+    Notices,
+    Pick,
+    PickVision,
+    DeepReview {
+        id: String,
+    },
+    SaveDraft {
+        draft: Draft,
+    },
+    DiscardDraft,
+    Discover {
+        config: Config,
+    },
+    Trial {
+        config: Config,
+        limit: usize,
+    },
+    Activate {
+        config: Config,
+        token: String,
+        confirmed: Vec<bool>,
+    },
+    Scan {
+        limit: usize,
+    },
+    RefreshInbox {
+        limit: usize,
+    },
+    InspectDir {
+        id: String,
+        target: PathBuf,
+        folder: String,
+    },
+    Customize {
+        choice: Choice,
+    },
+    Commit {
+        ids: Vec<String>,
+        directory: bool,
+    },
+    Undo {
+        ids: Vec<String>,
+    },
+    Keep {
+        ids: Vec<String>,
+        hold: bool,
+    },
+    Pause {
+        paused: bool,
+    },
+    Cancel,
+    Locate {
+        id: String,
+        history: bool,
+    },
+    OpenPlace {
+        path: PathBuf,
+    },
+    Recycle,
+    EnterLab,
+    LeaveLab,
+    Inject,
+    ClearNotices,
+    AutoStart {
+        enabled: bool,
+    },
+    Exit,
+    Preference {
+        key: String,
+        value: bool,
+    },
+}
+fn explorer(path: &Path, select: bool) -> Result<()> {
+    let windows = std::env::var_os("WINDIR").context("找不到 Windows 目录")?;
+    let mut cmd = Command::new(PathBuf::from(windows).join("explorer.exe"));
+    if select {
+        cmd.arg("/select,");
+    }
+    cmd.arg(path).creation_flags(0x08000000).spawn()?;
+    Ok(())
+}
+fn go_home(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SIFT_TEST_HOME").is_some() {
+            let _ = w.set_skip_taskbar(true);
+            let _ = w.set_position(tauri::PhysicalPosition::new(-29000, -29000));
+            let _ = w.show();
+            return;
+        }
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+fn personal(data: &Path) -> Result<Engine> {
+    let engine = Engine::open(&data.join("sift.sqlite3"), None)?;
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SIFT_TEST_HOME").is_some() {
+        let mut mock = engine;
+        let folders = data.parent().context("无效测试目录")?.join("模拟用户");
+        lab::init_dirs(&folders)?;
+        mock.places = places(Some(&folders));
+        return Ok(mock);
+    }
+    Ok(engine)
+}
+fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
+    match &req {
+        Op::Cancel => {
+            ctl.interrupt(false);
+            return Ok(json!(true));
+        }
+        Op::Pause { paused: true } => ctl.interrupt(true),
+        Op::Exit => {
+            ctl.interrupt(true);
+            app.exit(0);
+            return Ok(Value::Null);
+        }
+        Op::Recycle => {
+            explorer(Path::new("shell:RecycleBinFolder"), false)?;
+            return Ok(Value::Null);
+        }
+        Op::PickVision => {
+            let dir = rfd::FileDialog::new()
+                .set_title("选择完整的 Sift-GLM-OCR 增强包目录")
+                .pick_folder();
+            if let Some(path) = dir {
+                let mut s = ctl
+                    .session
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
+                s.engine.set_vision(&path)?;
+                return Ok(json!(true));
+            }
+            return Ok(json!(false));
+        }
+        Op::Pick => {
+            let path = rfd::FileDialog::new()
+                .set_title("选择一个本地文件夹")
+                .pick_folder();
+            if let Some(p) = &path {
+                guard::folders(p, false)?;
+                let mut s = ctl
+                    .session
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
+                if let Some(lab) = &s.engine.lab {
+                    ensure!(child_of(p, lab), "体验区不会接触个人文件夹")
+                }
+                s.allowed.insert(key(p));
+            }
+            return Ok(json!(path));
+        }
+        _ => {}
+    }
+    let mut s = ctl
+        .session
+        .lock()
+        .map_err(|_| anyhow::anyhow!("本地会话无法使用，请重启应用"))?;
+    match req {
+        Op::Notices => {
+            return Ok(json!(concat!(
+                include_str!("../../NOTICE.txt"),
+                "\n\n",
+                include_str!("../../LICENSE"),
+                "\n\n",
+                include_str!("../THIRD-PARTY.txt")
+            )))
+        }
+        Op::State => {
+            let mut snapshot = serde_json::to_value(s.engine.state()?)?;
+            snapshot["vision"] = json!(s.engine.vision_dir()?.is_some());
+            snapshot["autoStart"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
+            return Ok(snapshot);
+        }
+        Op::EnterLab => {
+            ensure!(
+                s.engine.active.is_none() && s.engine.lab.is_none(),
+                "仅首次配置前可进入独立体验区"
+            );
+            let dir = s.data.join("体验区");
+            let engine = lab::create(&dir)?;
+            s.engine = engine;
+            s.refresh();
+        }
+        Op::LeaveLab => {
+            ensure!(s.engine.lab.is_some(), "当前不在体验区");
+            let engine = personal(&s.data)?;
+            s.engine = engine;
+            s.refresh();
+        }
+        Op::Inject => lab::inject(&mut s.engine)?,
+        Op::ClearNotices => s.engine.clear_notices(),
+        Op::Preference { key, value } => {
+            let mut a = s.engine.active.clone().context("请先完成设置")?;
+            match key.as_str() {
+                "tray" => a.config.tray = value,
+                "reduceMotion" => a.config.reduce_motion = value,
+                _ => anyhow::bail!("未知偏好"),
+            }
+            s.engine.db.set("active", &a)?;
+            s.engine.active = Some(a);
+            s.engine.revision += 1;
+        }
+        Op::SaveDraft { draft } => {
+            s.permitted(&draft.config)?;
+            s.engine.save_draft(draft)?;
+            return Ok(Value::Null);
+        }
+        Op::DiscardDraft => s.engine.discard_draft()?,
+        Op::Discover { config } => {
+            s.permitted(&config)?;
+            return Ok(json!(s.engine.discover(config)?));
+        }
+        Op::Trial { config, limit } => {
+            s.permitted(&config)?;
+            return Ok(json!(s.engine.trial(config, limit)?));
+        }
+        Op::Activate {
+            config,
+            token,
+            confirmed,
+        } => {
+            s.permitted(&config)?;
+            s.engine.activate(config, &token, &confirmed)?;
+            s.refresh();
+        }
+        Op::Pause { paused } => s.engine.pause(paused)?,
+        Op::Scan { limit } => return Ok(json!(s.engine.scan(limit)?)),
+        Op::DeepReview { id } => return Ok(json!(s.engine.deep_review(&id)?)),
+        Op::RefreshInbox { limit } => s.engine.refresh_inbox(limit)?,
+        Op::InspectDir { id, target, folder } => {
+            return Ok(json!(s.engine.inspect_dir(&id, target, folder)?))
+        }
+        Op::Customize { choice } => return Ok(json!(s.engine.customize(&choice)?)),
+        Op::Commit { ids, directory } => return Ok(json!(s.engine.commit(&ids, directory)?)),
+        Op::Undo { ids } => return Ok(json!(s.engine.undo(&ids)?)),
+        Op::Keep { ids, hold } => s.engine.keep(&ids, hold)?,
+        Op::Locate { id, history } => {
+            let p = s.engine.locate(&id, history)?;
+            explorer(&p, true)?;
+            return Ok(Value::Null);
+        }
+        Op::OpenPlace { path } => {
+            ensure!(s.allowed.contains(&key(&path)), "请选择已授权位置");
+            guard::folders(&path, false)?;
+            explorer(&path, false)?;
+            return Ok(Value::Null);
+        }
+        Op::AutoStart { enabled } => {
+            ensure!(
+                s.engine.lab.is_none() && s.engine.active.is_some(),
+                "请先完成个人设置"
+            );
+            if enabled {
+                app.autolaunch().enable()?
+            } else {
+                app.autolaunch().disable()?
+            }
+        }
+        Op::Exit | Op::Recycle | Op::Cancel | Op::Pick | Op::PickVision => unreachable!(),
+    }
+    ctl.sync(&s.engine);
+    Ok(Value::Null)
+}
+#[tauri::command]
+async fn request(
+    app: AppHandle,
+    ctl: tauri::State<'_, Controls>,
+    req: Op,
+) -> Result<Value, String> {
+    let ctl = ctl.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        dispatch(&app, &ctl, req).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+fn tray(app: &AppHandle, ctl: Controls) -> Result<()> {
+    let entry = MenuItem::with_id(app, "open", "打开 拾序 · Sift", true, None::<&str>)?;
+    let last = MenuItem::with_id(app, "recent", "定位最近归档", true, None::<&str>)?;
+    let pause = MenuItem::with_id(app, "pause", "暂停 / 恢复整理", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let exit = MenuItem::with_id(app, "quit", "退出 拾序 · Sift", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&entry, &last, &pause, &sep, &exit])?;
+    let icon = app.default_window_icon().context("应用图标不可用")?.clone();
+    TrayIconBuilder::with_id("sift-tray")
+        .icon(icon)
+        .tooltip("拾序 · Sift · 本机归档")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|t, e| {
+            if matches!(
+                e,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                go_home(t.app_handle());
+            }
+        })
+        .on_menu_event(move |app, event| {
+            let ctl = ctl.clone();
+            match event.id.as_ref() {
+                "quit" => {
+                    ctl.interrupt(true);
+                    app.exit(0)
+                }
+                "open" => go_home(app),
+                "pause" | "recent" => {
+                    let app = app.clone();
+                    let pause = event.id.as_ref() == "pause";
+                    std::thread::spawn(move || {
+                        if pause {
+                            ctl.interrupt(true)
+                        }
+                        if let Ok(mut s) = ctl.session.lock() {
+                            if s.engine.active.is_none() {
+                                go_home(&app);
+                                return;
+                            }
+                            if pause {
+                                let next = !s.engine.paused;
+                                if let Err(e) = s.engine.pause(next) {
+                                    s.engine.notice(e.to_string());
+                                }
+                            } else {
+                                let path = s
+                                    .engine
+                                    .db
+                                    .records(false)
+                                    .ok()
+                                    .and_then(|rr| {
+                                        rr.into_iter().find(|r| r.entry.status == "moved")
+                                    })
+                                    .and_then(|r| s.engine.locate(&r.entry.id, true).ok());
+                                if let Some(p) = path {
+                                    let _ = explorer(&p, true);
+                                } else {
+                                    go_home(&app);
+                                }
+                            }
+                        }
+                        let _ = app.emit("sift-change", ());
+                    });
+                }
+                _ => {}
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+fn run() -> Result<()> {
+    let builder = tauri::Builder::default();
+    // A disposable UI test must never redirect its launch to a user's running instance.
+    #[cfg(debug_assertions)]
+    let isolated = std::env::var_os("SIFT_TEST_HOME").is_some();
+    #[cfg(not(debug_assertions))]
+    let isolated = false;
+    let builder = if isolated {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| go_home(app)))
+    };
+    builder
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg("--background")
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![request])
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                if let Some(c) = w.try_state::<Controls>() {
+                    if c.hide.load(Ordering::Acquire) {
+                        api.prevent_close();
+                        let _ = w.hide();
+                    } else {
+                        c.interrupt(true);
+                    }
+                }
+            }
+        })
+        .setup(|app| {
+            let data = app.path().app_local_data_dir()?.join("profiles");
+            #[cfg(debug_assertions)]
+            let data = std::env::var_os("SIFT_TEST_HOME")
+                .map(PathBuf::from)
+                .unwrap_or(data);
+            std::fs::create_dir_all(&data)?;
+            let engine = personal(&data)?;
+            let hide = engine.active.as_ref().is_some_and(|a| a.config.tray);
+            let minimized = hide && std::env::args_os().any(|s| s == "--background");
+            let ctl = Controls {
+                signals: Arc::new(Mutex::new((engine.stop.clone(), engine.cancel.clone()))),
+                session: Arc::new(Mutex::new(Session::new(engine, data))),
+                hide: Arc::new(AtomicBool::new(hide)),
+            };
+            app.manage(ctl.clone());
+            tray(app.handle(), ctl.clone())?;
+            if !minimized {
+                go_home(app.handle())
+            }
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(750));
+                let changed = if let Ok(mut s) = ctl.session.try_lock() {
+                    match s.engine.tick(now()) {
+                        Ok(changed) => changed,
+                        Err(e) => {
+                            s.engine.notice(format!("自动整理已暂停 · {e}"));
+                            let _ = s.engine.pause(true);
+                            true
+                        }
+                    }
+                } else {
+                    false
+                };
+                if changed {
+                    let _ = handle.emit("sift-change", ());
+                }
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())?;
+    Ok(())
+}
+fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let flag = args.next();
+    if flag.as_ref().is_some_and(|s| s == "--vision-frame") {
+        if let Some(ext) = args.next().and_then(|s| s.into_string().ok()) {
+            if sift::vision::frame_worker(&ext).is_ok() {
+                return;
+            }
+        }
+        std::process::exit(2);
+    }
+    if flag.is_some_and(|s| s == "--local-reader") {
+        if let Some(ext) = args.next().and_then(|s| s.into_string().ok()) {
+            if reader::worker(&ext).is_ok() {
+                return;
+            }
+        }
+        std::process::exit(2);
+    }
+    if let Err(err) = run() {
+        rfd::MessageDialog::new()
+            .set_title("拾序 · Sift 未能启动")
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(format!("{err:#}"))
+            .show();
+    }
+}

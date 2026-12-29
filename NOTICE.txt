@@ -1,0 +1,27 @@
+拾序 · Sift
+Copyright (C) 2026 枫桥 (zep4yrs)
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, version 3 only (GPL-3.0-only).
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY, without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+See LICENSE in the source tree or LICENSE.txt in the distribution.
+The terms for third-party code, data and model weights are in
+THIRD-PARTY.txt, MODELS.md and the accompanying upstream notices.
+
+Corresponding source for this release, including scripts/vision.cpp
+and the packaging and build scripts, is available at
+https://github.com/zep4yrs/sift/tree/v0.1.1
+https://cnb.cool/feng-qiao/sift
+
+The software license does not confer endorsement by the author.
+When publishing a modified build, clearly identify it as a fork.
+
+拾序的自有代码采用 GNU 通用公共许可证第 3 版，仅限该版本。
+第三方依赖及模型各自保留原有许可。修改后再发布时，请标注变更，
+避免让接收者将第三方构建误认为作者发布的版本。

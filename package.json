@@ -1,0 +1,39 @@
+{
+  "name": "sift-desktop",
+  "version": "0.1.1",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "homepage": "https://work.feng-qiao.top/zh/works/sift",
+  "repository": { "type": "git", "url": "git+https://github.com/zep4yrs/sift.git" },
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri",
+    "desktop": "tauri dev",
+    "release": "tauri build --bundles nsis",
+    "test": "pwsh -NoProfile -File scripts/verify.ps1",
+    "test:desktop": "pwsh -NoProfile -File scripts/verify.ps1 -Ui",
+    "test:all": "pwsh -NoProfile -File scripts/verify.ps1 -Ui -Vision -ReleaseArtifacts",
+    "package:windows": "pwsh -NoProfile -File scripts/release.ps1",
+    "package:lite": "pwsh -NoProfile -File scripts/release.ps1 -Lite",
+    "test:ui": "python tests/desktop.py --case full"
+  },
+  "dependencies": {
+    "@fontsource-variable/outfit": "^5.2.0",
+    "@tauri-apps/api": "^2.8.0",
+    "lucide-react": "^0.562.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.8.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.1.0",
+    "playwright": "^1.58.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.0"
+  }
+}

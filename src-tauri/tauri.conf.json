@@ -1,0 +1,57 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "拾序 · Sift",
+  "version": "0.1.1",
+  "identifier": "app.sift.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "拾序 · Sift",
+        "width": 1200,
+        "height": 784,
+        "minWidth": 900,
+        "minHeight": 630,
+        "center": true,
+        "decorations": false,
+        "shadow": true,
+        "backgroundColor": "#ffffff",
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "license": "GPL-3.0-only",
+    "licenseFile": "../LICENSE",
+    "copyright": "Copyright © 2026 枫桥 (zep4yrs)",
+    "publisher": "枫桥",
+    "homepage": "https://work.feng-qiao.top/zh/works/sift",
+    "category": "Utility",
+    "resources": {
+      "THIRD-PARTY.txt": "THIRD-PARTY.txt",
+      "MODELS.md": "MODELS.md",
+      "../LICENSE": "LICENSE.txt",
+      "../NOTICE.txt": "NOTICE.txt"
+    },
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
+    "shortDescription": "在本机识别、归组、归档文件",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}
