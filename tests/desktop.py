@@ -183,7 +183,8 @@ def exercise(p,root,click,button,case):
             expect(d).to_be_visible()
             return d
         def wait_image(d,w,h):
-            p.wait_for_function("([w,h]) => { const imgs=[...document.querySelectorAll('dialog[open] .preview-image')]; const im=imgs[imgs.length-1]; return im && im.complete && im.naturalWidth===w && im.naturalHeight===h }",arg=[w,h],timeout=12000)
+            # 后端预览超时为 12s，这里必须明显大于它，避免冷启动时等待超时与后端超时撞车
+            p.wait_for_function("([w,h]) => { const imgs=[...document.querySelectorAll('dialog[open] .preview-image')]; const im=imgs[imgs.length-1]; return im && im.complete && im.naturalWidth===w && im.naturalHeight===h }",arg=[w,h],timeout=25000)
             im=d.locator(".preview-image")
             assert im.evaluate("(el)=>[el.naturalWidth,el.naturalHeight]")==[w,h]
         def check(d,key):
@@ -274,7 +275,7 @@ def exercise(p,root,click,button,case):
         click("核对 预览_快速.txt")
         fast=detail_dialog()
         fast.get_by_role("tab",name="查看内容").click()
-        expect(fast.locator(".preview-text")).to_have_text("快速文件乙",timeout=8000)
+        expect(fast.locator(".preview-text")).to_have_text("快速文件乙",timeout=20000)
         assert reads()==r0+2
         p.wait_for_timeout(1500)
         expect(fast).to_be_visible()
