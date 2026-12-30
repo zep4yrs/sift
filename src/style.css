@@ -3298,3 +3298,13 @@ body {
     font-size: 12px;
   }
 }
+
+/* Combined state: auto-sort receipt and guide card share the activity zone (#5 + #3). */
+.activity-zone.with-actions.has-guide {
+  top: calc(var(--orbitY) + var(--diameter) * 0.488);
+}
+@media (max-height: 700px) {
+  .activity-zone.with-actions.has-guide {
+    top: calc(var(--orbitY) + var(--diameter) * 0.47);
+  }
+}
