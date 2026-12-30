@@ -47,12 +47,12 @@ pub struct Snapshot {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoAction {
-    pub id: String,
+    pub id: AutoActionId,
     pub label: String,
 }
-fn action(id: &str, label: &str) -> AutoAction {
+fn action(id: AutoActionId, label: &str) -> AutoAction {
     AutoAction {
-        id: id.into(),
+        id,
         label: label.into(),
     }
 }
@@ -101,8 +101,8 @@ pub struct AutoFile {
     pub from: PathBuf,
     pub to: Option<PathBuf>,
     pub kind: Kind,
-    pub stage: String,
-    pub condition: String,
+    pub stage: AutoStage,
+    pub condition: AutoCondition,
     pub reason: String,
     pub remaining: u32,
     pub actions: Vec<AutoAction>,
@@ -122,7 +122,7 @@ pub struct AutoDone {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoFocus {
-    pub kind: String,
+    pub kind: AutoFocusKind,
     pub title: String,
     pub detail: String,
     pub remaining: u32,
@@ -132,7 +132,7 @@ pub struct AutoFocus {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoHalt {
-    pub kind: String,
+    pub kind: AutoHaltKind,
     pub reason: String,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -217,15 +217,15 @@ impl Engine {
         let halt = if active.is_some() && paused {
             let kind = if !notices.is_empty() {
                 if conflict {
-                    "interrupted"
+                    AutoHaltKind::Interrupted
                 } else {
-                    "log_error"
+                    AutoHaltKind::LogError
                 }
             } else {
-                "paused"
+                AutoHaltKind::Paused
             };
             Some(AutoHalt {
-                kind: kind.into(),
+                kind,
                 reason: notices
                     .last()
                     .cloned()
@@ -332,23 +332,31 @@ impl Engine {
             );
             item.remaining = remaining;
             let (stage, condition, reason) = if self.paused {
-                ("paused", "paused", "已暂停，恢复后重新检查".to_string())
+                (
+                    AutoStage::Paused,
+                    AutoCondition::Paused,
+                    "已暂停，恢复后重新检查".to_string(),
+                )
             } else if file.verified {
                 if remaining > 0 {
                     (
-                        "waiting",
-                        "waiting_download",
+                        AutoStage::Waiting,
+                        AutoCondition::WaitingDownload,
                         format!("还需等 {remaining} 秒"),
                     )
                 } else {
                     (
-                        "checking",
-                        "checking",
+                        AutoStage::Checking,
+                        AutoCondition::Checking,
                         "等待期已到，正在复查文件、目标和权限".to_string(),
                     )
                 }
             } else {
-                ("writing", "downloading", "正在等文件写完".to_string())
+                (
+                    AutoStage::Writing,
+                    AutoCondition::Downloading,
+                    "正在等文件写完".to_string(),
+                )
             };
             auto_items.push(AutoFile {
                 id: item.id.clone(),
@@ -356,14 +364,17 @@ impl Engine {
                 from: item.from.clone(),
                 to: None,
                 kind: item.kind,
-                stage: stage.into(),
-                condition: condition.into(),
+                stage,
+                condition,
                 reason,
                 remaining,
                 actions: if self.paused {
-                    vec![action("resume", "恢复整理"), action("progress", "查看进度")]
+                    vec![
+                        action(AutoActionId::Resume, "恢复整理"),
+                        action(AutoActionId::Progress, "查看进度"),
+                    ]
                 } else {
-                    vec![action("progress", "查看进度")]
+                    vec![action(AutoActionId::Progress, "查看进度")]
                 },
             });
             inbox.push(item)
@@ -375,78 +386,74 @@ impl Engine {
             .cloned()
             .collect();
         for item in &pending_new {
-            let condition = if item.condition.is_empty() {
-                "needs_review"
-            } else {
-                item.condition.as_str()
-            };
+            let condition = item.condition.unwrap_or(AutoCondition::NeedsReview);
             let (stage, reason, actions) = if self.paused {
                 (
-                    "paused",
+                    AutoStage::Paused,
                     "已暂停，恢复后重新检查".to_string(),
                     vec![
-                        action("resume", "恢复整理"),
-                        action("open_pending", "查看待核对项"),
+                        action(AutoActionId::Resume, "恢复整理"),
+                        action(AutoActionId::OpenPending, "查看待核对项"),
                     ],
                 )
             } else {
                 match condition {
-                    "download_unverified" => (
-                        "blocked",
+                    AutoCondition::DownloadUnverified => (
+                        AutoStage::Blocked,
                         "未检测到下载完成，已保留原位".to_string(),
-                        vec![action("open_pending", "查看待核对项")],
+                        vec![action(AutoActionId::OpenPending, "查看待核对项")],
                     ),
-                    "missed" => (
-                        "blocked",
+                    AutoCondition::Missed => (
+                        AutoStage::Blocked,
                         if item.reason.is_empty() {
                             "未检测到下载完成，已保留原位".to_string()
                         } else {
                             item.reason.clone()
                         },
-                        vec![action("open_pending", "查看待核对项")],
+                        vec![action(AutoActionId::OpenPending, "查看待核对项")],
                     ),
-                    "type_not_authorized" => (
-                        "blocked",
+                    AutoCondition::TypeNotAuthorized => (
+                        AutoStage::Blocked,
                         "文件类型未开启自动移动，已保留原位".to_string(),
                         vec![
-                            action("adjust_scope", "调整授权"),
-                            action("open_pending", "查看待核对项"),
+                            action(AutoActionId::AdjustScope, "调整授权"),
+                            action(AutoActionId::OpenPending, "查看待核对项"),
                         ],
                     ),
-                    "preview_only" => (
-                        "suggested",
+                    AutoCondition::PreviewOnly => (
+                        AutoStage::Suggested,
                         "逐批预览只生成建议，未移动文件".to_string(),
                         vec![
-                            action("view_scope", "查看自动程度和适用范围"),
-                            action("open_pending", "查看待核对项"),
+                            action(AutoActionId::ViewScope, "查看自动程度和适用范围"),
+                            action(AutoActionId::OpenPending, "查看待核对项"),
                         ],
                     ),
-                    "risky" => (
-                        "blocked",
+                    AutoCondition::Risky => (
+                        AutoStage::Blocked,
                         if item.reason.is_empty() {
                             "可能是解压或配套文件，整批保留原位".to_string()
                         } else {
                             item.reason.clone()
                         },
-                        vec![action("open_pending", "查看待核对项")],
+                        vec![action(AutoActionId::OpenPending, "查看待核对项")],
                     ),
-                    "conflict" => (
-                        "conflict",
+                    AutoCondition::Conflict => (
+                        AutoStage::Conflict,
                         if item.reason.is_empty() {
                             "目标或来源发生变化，需重新核对".to_string()
                         } else {
                             item.reason.clone()
                         },
-                        vec![action("open_pending", "查看待核对项")],
+                        vec![action(AutoActionId::OpenPending, "查看待核对项")],
                     ),
                     _ => (
-                        "blocked",
+                        AutoStage::Blocked,
                         if item.reason.is_empty() {
                             "等待你核对".to_string()
                         } else {
                             item.reason.clone()
                         },
-                        vec![action("open_pending", "查看待核对项")],
+                        vec![action(AutoActionId::OpenPending, "查看待核对项")],
                     ),
                 }
             };
@@ -456,24 +463,27 @@ impl Engine {
                 from: item.from.clone(),
                 to: item.to.clone(),
                 kind: item.kind,
-                stage: stage.into(),
-                condition: condition.into(),
+                stage,
+                condition,
                 reason,
                 remaining: item.remaining,
                 actions,
             });
         }
         auto_items.sort_by(|a, b| {
-            let rank = |i: &AutoFile| match i.stage.as_str() {
-                "writing" | "waiting" | "checking" | "paused" => 0,
-                "conflict" => 1,
-                _ => match i.condition.as_str() {
-                    "download_unverified"
-                    | "type_not_authorized"
-                    | "preview_only"
-                    | "risky"
-                    | "needs_review" => 2,
-                    "missed" => 3,
+            let rank = |i: &AutoFile| match i.stage {
+                AutoStage::Writing
+                | AutoStage::Waiting
+                | AutoStage::Checking
+                | AutoStage::Paused => 0,
+                AutoStage::Conflict => 1,
+                _ => match i.condition {
+                    AutoCondition::DownloadUnverified
+                    | AutoCondition::TypeNotAuthorized
+                    | AutoCondition::PreviewOnly
+                    | AutoCondition::Risky
+                    | AutoCondition::NeedsReview => 2,
+                    AutoCondition::Missed => 3,
                     _ => 2,
                 },
             };
@@ -537,24 +547,32 @@ impl Engine {
             && c.topics.iter().any(|t| t.enabled && t.anchor == group)
     }
     fn explain_auto(a: &Active, item: &mut Item) {
-        if item.condition.is_empty() && !item.automatic {
-            item.condition = if item.state == State::Conflict {
-                "conflict".into()
+        if item.condition.is_none() && !item.automatic {
+            item.condition = Some(if item.state == State::Conflict {
+                AutoCondition::Conflict
             } else if a.config.mode == Mode::Preview {
-                "preview_only".into()
+                AutoCondition::PreviewOnly
+            } else if item.insight.conflict {
+                // Conflicting evidence or a negative/excluded sample cannot be fixed
+                // by widening permissions, so it is not reported as missing a grant.
+                AutoCondition::NeedsReview
             } else if !Self::auto_granted(&a.config, item.kind, &item.group) {
-                "type_not_authorized".into()
+                AutoCondition::TypeNotAuthorized
             } else {
-                "needs_review".into()
-            };
+                AutoCondition::NeedsReview
+            });
         }
-        if item.condition == "type_not_authorized" && !item.reason.contains("自动移动") {
+        if item.condition == Some(AutoCondition::TypeNotAuthorized)
+            && !item.reason.contains("自动移动")
+        {
             item.reason = if item.reason.is_empty() {
                 "文件类型未开启自动移动".into()
             } else {
                 format!("文件类型未开启自动移动 · {}", item.reason)
             };
-        } else if item.condition == "preview_only" && !item.reason.contains("逐批预览") {
+        } else if item.condition == Some(AutoCondition::PreviewOnly)
+            && !item.reason.contains("逐批预览")
+        {
             item.reason = if item.reason.is_empty() {
                 "逐批预览只生成建议".into()
             } else {
@@ -721,11 +739,11 @@ impl Engine {
         let scope = self.auto_scope(a, self.source_states(a));
         let halt = self.halt.clone();
         let caption = if let Some(h) = &halt {
-            match h.kind.as_str() {
-                "watch_lost" => "监听中断",
-                "source_unavailable" => "来源不可用",
-                "interrupted" => "待复核",
-                _ => "已暂停",
+            match h.kind {
+                AutoHaltKind::WatchLost => "监听中断",
+                AutoHaltKind::SourceUnavailable => "来源不可用",
+                AutoHaltKind::Interrupted => "待复核",
+                AutoHaltKind::LogError | AutoHaltKind::Paused => "已暂停",
             }
         } else if a.config.mode == Mode::Preview {
             "仅预览"
@@ -747,40 +765,53 @@ impl Engine {
                 time: e.time,
                 can_undo: e.status == "moved",
             });
-        let active_wait = items
-            .iter()
-            .find(|i| matches!(i.stage.as_str(), "writing" | "waiting" | "checking"));
-        let conflict_item = items.iter().find(|i| i.stage == "conflict");
-        let blocked = conflict_item.or_else(|| {
-            items
-                .iter()
-                .find(|i| !matches!(i.stage.as_str(), "writing" | "waiting" | "checking"))
+        let active_wait = items.iter().find(|i| {
+            matches!(
+                i.stage,
+                AutoStage::Writing | AutoStage::Waiting | AutoStage::Checking
+            )
+        });
+        let conflict_item = items.iter().find(|i| i.stage == AutoStage::Conflict);
+        let blocked = items.iter().find(|i| {
+            !matches!(
+                i.stage,
+                AutoStage::Writing | AutoStage::Waiting | AutoStage::Checking
+            )
         });
         let pending_count = items
             .iter()
-            .filter(|i| !matches!(i.stage.as_str(), "writing" | "waiting" | "checking"))
+            .filter(|i| {
+                !matches!(
+                    i.stage,
+                    AutoStage::Writing | AutoStage::Waiting | AutoStage::Checking
+                )
+            })
             .count();
         let focus = if let Some(h) = &halt {
-            let title = match h.kind.as_str() {
-                "watch_lost" => "监听中断，已暂停自动整理",
-                "source_unavailable" => "来源不可用，已暂停自动整理",
-                "interrupted" => "有中断的操作仍需复核",
-                _ => "自动整理已暂停",
+            let title = match h.kind {
+                AutoHaltKind::WatchLost => "监听中断，已暂停自动整理",
+                AutoHaltKind::SourceUnavailable => "来源不可用，已暂停自动整理",
+                AutoHaltKind::Interrupted => "有中断的操作仍需复核",
+                AutoHaltKind::LogError | AutoHaltKind::Paused => "自动整理已暂停",
             };
             let mut actions = Vec::new();
-            if h.kind == "interrupted" {
-                actions.push(action("conflicts", "核对记录"));
-            } else if h.kind == "paused" {
-                actions.push(action("resume", "恢复整理"));
-            } else {
-                actions.push(action("check_sources", "检查来源"));
-                actions.push(action("resume", "恢复整理"));
+            match h.kind {
+                AutoHaltKind::Interrupted => {
+                    actions.push(action(AutoActionId::Conflicts, "核对记录"));
+                }
+                AutoHaltKind::Paused => {
+                    actions.push(action(AutoActionId::Resume, "恢复整理"));
+                }
+                _ => {
+                    actions.push(action(AutoActionId::CheckSources, "检查来源"));
+                    actions.push(action(AutoActionId::Resume, "恢复整理"));
+                }
             }
             if pending_count > 0 {
-                actions.push(action("open_pending", "查看待核对项"));
+                actions.push(action(AutoActionId::OpenPending, "查看待核对项"));
             }
             AutoFocus {
-                kind: "stopped".into(),
+                kind: AutoFocusKind::Stopped,
                 title: title.into(),
                 detail: h.reason.clone(),
                 remaining: 0,
@@ -788,17 +819,27 @@ impl Engine {
                 actions,
             }
         } else if let Some(w) = active_wait {
-            let detail = match w.stage.as_str() {
-                "writing" => "不会把短暂稳定当成下载完成",
-                _ => "到期后重新检查文件、目标和权限",
+            let (kind, detail) = match w.stage {
+                AutoStage::Writing => (AutoFocusKind::Writing, "不会把短暂稳定当成下载完成"),
+                AutoStage::Waiting => (AutoFocusKind::Waiting, "到期后重新检查文件、目标和权限"),
+                _ => (AutoFocusKind::Checking, "到期后重新检查文件、目标和权限"),
             };
             AutoFocus {
-                kind: w.stage.clone(),
+                kind,
                 title: w.reason.clone(),
                 detail: detail.into(),
                 remaining: w.remaining,
                 item_id: Some(w.id.clone()),
                 actions: w.actions.clone(),
+            }
+        } else if let Some(c) = conflict_item {
+            AutoFocus {
+                kind: AutoFocusKind::Conflict,
+                title: c.reason.clone(),
+                detail: String::new(),
+                remaining: 0,
+                item_id: Some(c.id.clone()),
+                actions: c.actions.clone(),
             }
         } else if !scope.auto_allowed {
             let detail = if a.config.mode == Mode::Preview {
@@ -807,61 +848,51 @@ impl Engine {
                 "没有开启自动移动的类型，也没有生效的归组样例"
             };
             AutoFocus {
-                kind: "scope".into(),
+                kind: AutoFocusKind::Scope,
                 title: "当前只生成建议".into(),
                 detail: detail.into(),
                 remaining: 0,
                 item_id: None,
-                actions: vec![action("view_scope", "查看自动程度和适用范围")],
-            }
-        } else if let Some(c) = conflict_item {
-            AutoFocus {
-                kind: "conflict".into(),
-                title: c.reason.clone(),
-                detail: String::new(),
-                remaining: 0,
-                item_id: Some(c.id.clone()),
-                actions: c.actions.clone(),
-            }
-        } else if let Some(done) = &last {
-            AutoFocus {
-                kind: "done".into(),
-                title: format!("已移入「{}」", done.place),
-                detail: done.destination_name.clone(),
-                remaining: 0,
-                item_id: None,
-                actions: vec![action("locate", "定位"), action("undo", "撤销")],
+                actions: vec![action(AutoActionId::ViewScope, "查看自动程度和适用范围")],
             }
         } else if let Some(b) = blocked {
             AutoFocus {
-                kind: if b.stage == "conflict" {
-                    "conflict".into()
-                } else {
-                    "blocked".into()
-                },
+                kind: AutoFocusKind::Blocked,
                 title: b.reason.clone(),
                 detail: String::new(),
                 remaining: b.remaining,
                 item_id: Some(b.id.clone()),
                 actions: b.actions.clone(),
             }
+        } else if let Some(done) = &last {
+            AutoFocus {
+                kind: AutoFocusKind::Done,
+                title: format!("已移入「{}」", done.place),
+                detail: done.destination_name.clone(),
+                remaining: 0,
+                item_id: None,
+                actions: vec![
+                    action(AutoActionId::Locate, "定位"),
+                    action(AutoActionId::Undo, "撤销"),
+                ],
+            }
         } else if self.legacy_files > 0 {
             AutoFocus {
-                kind: "legacy".into(),
+                kind: AutoFocusKind::Legacy,
                 title: format!("还有 {} 份旧文件，确认后才会移动", self.legacy_files),
                 detail: "旧文件不会自动搬走，请在存量预览中核对".into(),
                 remaining: 0,
                 item_id: None,
-                actions: vec![action("preview_old", "打开存量预览")],
+                actions: vec![action(AutoActionId::PreviewOld, "打开存量预览")],
             }
         } else {
             AutoFocus {
-                kind: "idle".into(),
+                kind: AutoFocusKind::Idle,
                 title: "已准备好接收新文件".into(),
                 detail: scope.summary.clone(),
                 remaining: 0,
                 item_id: None,
-                actions: vec![action("view_scope", "查看自动程度和适用范围")],
+                actions: vec![action(AutoActionId::ViewScope, "查看自动程度和适用范围")],
             }
         };
         AutoSort {
@@ -874,12 +905,9 @@ impl Engine {
             legacy_files: self.legacy_files,
         }
     }
-    pub fn halt_auto(&mut self, kind: &str, reason: String) -> Result<()> {
+    pub fn halt_auto(&mut self, kind: AutoHaltKind, reason: String) -> Result<()> {
         self.notice(reason.clone());
-        self.halt = Some(AutoHalt {
-            kind: kind.into(),
-            reason,
-        });
+        self.halt = Some(AutoHalt { kind, reason });
         self.pause(true)
     }
     #[cfg(test)]
@@ -933,15 +961,15 @@ impl Engine {
         }
         let _ = self.db.set("paused", &true);
         let (kind, reason) = if self.db.has_conflicts().unwrap_or(true) {
-            ("interrupted", Self::INTERRUPTED.to_string())
+            (AutoHaltKind::Interrupted, Self::INTERRUPTED.to_string())
         } else {
             (
-                "log_error",
+                AutoHaltKind::LogError,
                 "操作日志写入失败，已暂停。请检查磁盘空间和写入权限".to_string(),
             )
         };
         self.halt = Some(AutoHalt {
-            kind: kind.into(),
+            kind,
             reason: reason.clone(),
         });
         self.notice(reason);
@@ -968,7 +996,7 @@ impl Engine {
         if paused {
             if self.halt.is_none() {
                 self.halt = Some(AutoHalt {
-                    kind: "paused".into(),
+                    kind: AutoHaltKind::Paused,
                     reason: Self::manual_pause_reason().into(),
                 });
             }
@@ -1085,7 +1113,7 @@ impl Engine {
         if paused {
             if self.halt.is_none() {
                 self.halt = Some(AutoHalt {
-                    kind: "paused".into(),
+                    kind: AutoHaltKind::Paused,
                     reason: Self::manual_pause_reason().into(),
                 });
             }
@@ -1198,7 +1226,7 @@ impl Engine {
             Err(e) => {
                 let reason = format!("目录授权需复核 · {e}");
                 self.halt = Some(AutoHalt {
-                    kind: "source_unavailable".into(),
+                    kind: AutoHaltKind::SourceUnavailable,
                     reason: reason.clone(),
                 });
                 self.notice(reason);
@@ -1259,22 +1287,22 @@ impl Engine {
         let n = &item.name;
         if s.directory {
             item.block(State::Protected, "文件夹默认保留原位，不读取内部文件");
-            item.condition = "protected".into();
+            item.condition = Some(AutoCondition::Protected);
         } else if a.config.blocked(path) || guard::dangerous_file(path) {
             item.block(State::Protected, "工程、系统或配套资源受保护");
-            item.condition = "protected".into();
+            item.condition = Some(AutoCondition::Protected);
         } else if guard::has_companion(path) {
             item.block(
                 State::Protected,
                 "找到同名字幕、歌词、照片附件或分卷，整套保留原位",
             );
-            item.condition = "protected".into();
+            item.condition = Some(AutoCondition::Protected);
         } else if guard::is_temp(n) || s.size == 0 {
             item.block(State::Waiting, "临时文件或空占位项，稍后再看");
-            item.condition = "waiting_temp".into();
+            item.condition = Some(AutoCondition::WaitingTemp);
         } else if n.starts_with('.') || guard::valid_part(n).is_err() {
             item.block(State::Protected, "保留原始名称和位置");
-            item.condition = "protected".into();
+            item.condition = Some(AutoCondition::Protected);
         }
         let blocked = matches!(item.state, State::Protected | State::Waiting);
         let mut plan = Plan::new(item, s.clone(), parents.to_vec(), a);
@@ -1321,12 +1349,12 @@ impl Engine {
                 }
             }
             plan.item.block(State::Conflict, e.to_string());
-            plan.item.condition = "conflict".into();
+            plan.item.condition = Some(AutoCondition::Conflict);
         }
         if plan.item.insight.uncertain && plan.item.state != State::Conflict {
             plan.item
                 .block(State::Review, "标题未通过双重核对，确认后才能整理");
-            plan.item.condition = "needs_review".into();
+            plan.item.condition = Some(AutoCondition::NeedsReview);
         }
         if isolated {
             plan.item.insight.conflict = true;
@@ -1336,13 +1364,13 @@ impl Engine {
             if plan.item.state != State::Conflict {
                 plan.item
                     .block(State::Review, "疑似解压或配套文件，已保留原位。请逐份核对");
-                plan.item.condition = "risky".into();
+                plan.item.condition = Some(AutoCondition::Risky);
             }
         }
         if self.is_held(&s) && plan.item.state != State::Conflict {
             plan.item
                 .block(State::Held, "你选择过保留或已移回，自动整理会跳过此项");
-            plan.item.condition = "held".into();
+            plan.item.condition = Some(AutoCondition::Held);
         }
         plan
     }
@@ -1603,15 +1631,10 @@ impl Engine {
             todo.iter().map(|(p, s)| (p.as_path(), *s)),
             limit.min(64),
         )?;
-        let previous: HashMap<String, (String, String)> = self
+        let previous: HashMap<String, (Option<AutoCondition>, String)> = self
             .plans
             .values()
-            .map(|p| {
-                (
-                    key(&p.item.from),
-                    (p.item.condition.clone(), p.item.reason.clone()),
-                )
-            })
+            .map(|p| (key(&p.item.from), (p.item.condition, p.item.reason.clone())))
             .collect();
         let mut paths = Paths::default();
         let mut revised: Vec<Plan> = Vec::new();
@@ -1644,13 +1667,18 @@ impl Engine {
             }
             // Refreshing the inbox must not erase why a file was kept in place
             // (missing download completion, a pause, or an extraction warning).
-            if v.item.state != State::Conflict && v.item.condition.is_empty() {
+            if v.item.state != State::Conflict && v.item.condition.is_none() {
                 if let Some((condition, reason)) = previous.get(&k) {
                     if matches!(
-                        condition.as_str(),
-                        "download_unverified" | "missed" | "risky" | "paused"
+                        condition,
+                        Some(
+                            AutoCondition::DownloadUnverified
+                                | AutoCondition::Missed
+                                | AutoCondition::Risky
+                                | AutoCondition::Paused
+                        )
                     ) {
-                        v.item.condition = condition.clone();
+                        v.item.condition = *condition;
                         if !reason.is_empty() {
                             v.item.reason = reason.clone();
                         }
@@ -1965,12 +1993,12 @@ impl Engine {
         );
         plan.item.scope = "新增".into();
         plan.item.automatic = false;
-        if plan.item.condition.is_empty() {
-            plan.item.condition = if plan.item.state == State::Conflict {
-                "conflict".into()
+        if plan.item.condition.is_none() {
+            plan.item.condition = Some(if plan.item.state == State::Conflict {
+                AutoCondition::Conflict
             } else {
-                "missed".into()
-            };
+                AutoCondition::Missed
+            });
         }
         if !matches!(plan.item.state, State::Conflict | State::Protected) {
             plan.item.reason = format!("{} · {}", why, plan.item.reason);
@@ -2119,7 +2147,7 @@ impl Engine {
                 Event::Lost(why) => {
                     trace_auto(format!("watch lost: {why}"));
                     self.halt = Some(AutoHalt {
-                        kind: "watch_lost".into(),
+                        kind: AutoHaltKind::WatchLost,
                         reason: why.clone(),
                     });
                     self.notice(why);
@@ -2276,11 +2304,11 @@ impl Engine {
                     plan.item.insight.conflict = true;
                 }
                 if plan.item.state != State::Conflict {
-                    plan.item.condition = if v.risky {
-                        "risky".into()
+                    plan.item.condition = Some(if v.risky {
+                        AutoCondition::Risky
                     } else {
-                        "download_unverified".into()
-                    };
+                        AutoCondition::DownloadUnverified
+                    });
                     let reason = if v.risky || plan.item.insight.uncertain {
                         why.to_string()
                     } else {
@@ -2292,23 +2320,23 @@ impl Engine {
             if plan.item.automatic && guard::stable_read(&v.path, &v.stamp).is_err() {
                 plan.item
                     .block(State::Review, "文件当前正在使用，已保留原位");
-                plan.item.condition = "needs_review".into();
+                plan.item.condition = Some(AutoCondition::NeedsReview);
             }
             if self.stop.load(Ordering::Acquire) {
                 plan.item.block(State::Review, "自动整理已暂停");
-                plan.item.condition = "paused".into();
+                plan.item.condition = Some(AutoCondition::Paused);
             }
             if plan.item.automatic && self.watch.as_mut().is_some_and(|w| w.risky_changes(dir)) {
                 plan.item
                     .block(State::Review, "识别期间来源又出现变化，暂存原位核对");
-                plan.item.condition = "needs_review".into();
+                plan.item.condition = Some(AutoCondition::NeedsReview);
             }
             // An event during OCR may be a late project marker, so defer this write when
             // the root acquired development markers, even if the file itself did not change.
             if plan.item.automatic && guard::has_project_ancestor(dir) {
                 plan.item
                     .block(State::Review, "周围出现工程文件，整批保留原位");
-                plan.item.condition = "protected".into();
+                plan.item.condition = Some(AutoCondition::Protected);
             }
             if plan.item.automatic {
                 // Re-check the source root and file identity at the end of the wait,
@@ -2339,13 +2367,13 @@ impl Engine {
                     Err(e) => {
                         trace_auto(format!("auto blocked {}: {e}", label(&plan.item.from)));
                         plan.item.block(State::Conflict, e.to_string());
-                        plan.item.condition = "conflict".into();
+                        plan.item.condition = Some(AutoCondition::Conflict);
                     }
                 }
             }
             Self::explain_auto(&a, &mut plan.item);
             trace_auto(format!(
-                "enqueue {} state={:?} automatic={} condition={} reason={}",
+                "enqueue {} state={:?} automatic={} condition={:?} reason={}",
                 plan.item.name,
                 plan.item.state,
                 plan.item.automatic,

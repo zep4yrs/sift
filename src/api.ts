@@ -43,8 +43,59 @@ export interface Place {
   path: string
   available: boolean
 }
+export type AutoStage =
+  | 'writing'
+  | 'waiting'
+  | 'checking'
+  | 'paused'
+  | 'blocked'
+  | 'conflict'
+  | 'suggested'
+export type AutoCondition =
+  | 'downloading'
+  | 'waiting_download'
+  | 'checking'
+  | 'paused'
+  | 'download_unverified'
+  | 'missed'
+  | 'type_not_authorized'
+  | 'preview_only'
+  | 'risky'
+  | 'conflict'
+  | 'needs_review'
+  | 'protected'
+  | 'held'
+  | 'waiting_temp'
+export type AutoActionId =
+  | 'preview_old'
+  | 'view_scope'
+  | 'adjust_scope'
+  | 'open_pending'
+  | 'progress'
+  | 'resume'
+  | 'check_sources'
+  | 'locate'
+  | 'undo'
+  | 'conflicts'
+export type AutoFocusKind =
+  | 'stopped'
+  | 'writing'
+  | 'waiting'
+  | 'checking'
+  | 'scope'
+  | 'conflict'
+  | 'blocked'
+  | 'done'
+  | 'legacy'
+  | 'idle'
+export type AutoHaltKind =
+  | 'interrupted'
+  | 'log_error'
+  | 'paused'
+  | 'watch_lost'
+  | 'source_unavailable'
 export interface AutoAction {
-  id: string
+  id: AutoActionId
   label: string
 }
 export interface AutoSource {
@@ -79,8 +130,8 @@ export interface AutoFile {
   from: string
   to: string | null
   kind: Kind
-  stage: string
-  condition: string
+  stage: AutoStage
+  condition: AutoCondition
   reason: string
   remaining: number
   actions: AutoAction[]
@@ -96,7 +147,7 @@ export interface AutoDone {
   canUndo: boolean
 }
 export interface AutoFocus {
-  kind: string
+  kind: AutoFocusKind
   title: string
   detail: string
   remaining: number
@@ -104,7 +155,7 @@ export interface AutoFocus {
   actions: AutoAction[]
 }
 export interface AutoHalt {
-  kind: string
+  kind: AutoHaltKind
   reason: string
 }
 export interface AutoSort {
@@ -124,7 +175,7 @@ export interface Item {
   to: string | null
   kind: Kind
   reason: string
-  condition?: string
+  condition?: AutoCondition
   insight: {
     title: string
     tone?: string

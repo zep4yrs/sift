@@ -398,7 +398,8 @@ def exercise(p,root,click,button,case):
         return
     if case=="autosort":
         # #5 / 5A + 5B: old file before enable, direct copy, completed download,
-        # pause/resume, target directory replaced during grace, auto authorization off.
+        # pause/resume, target directory replaced during grace, auto authorization off,
+        # then a separate sample-driven (topics) automatic archive with negative cases.
         os.environ["SIFT_TRACE_AUTO"]="1"
         user=root/"模拟用户"; source=user/"下载"
         target=user/"文档"/"来自下载"/"new.pdf"
@@ -431,13 +432,15 @@ def exercise(p,root,click,button,case):
         expect(dialog).to_contain_text("下载完成后等待")
         capture(p,"71-scope")
         click("关闭对话框")
-        # Case 4: a direct copy never gets a download completion signal.
+        # Case 4: a direct copy only explains the missing completion signal and opens pending.
         (source/"copy.pdf").write_bytes(b"copied-after-enable")
         expect(p.locator(".receipt")).to_contain_text("未检测到下载完成",timeout=15000)
+        expect(p.locator(".receipt")).to_contain_text("查看待核对项")
+        expect(p.locator(".receipt")).not_to_contain_text("调整授权")
         assert (source/"copy.pdf").read_bytes()==b"copied-after-enable"
         expect(p.locator(".home-foot")).to_contain_text("还有 1 份旧文件")
         capture(p,"72-copy-unverified")
-        # Case 3 + 6: segmented .crdownload renamed to .pdf, waits, moves exactly once.
+        # Case 3: segmented .crdownload renamed to .pdf waits out grace and moves once.
         tmp=source/"new.pdf.crdownload"
         with open(tmp,"wb") as f:
             f.write(b"chunk-1");f.flush();p.wait_for_timeout(700)
@@ -448,18 +451,37 @@ def exercise(p,root,click,button,case):
         expect(p.locator(".receipt")).to_contain_text("还需等",timeout=6000)
         assert not target.exists()
         capture(p,"73-waiting")
-        expect(p.locator(".receipt")).to_contain_text("已移入",timeout=22000)
-        expect(p.locator(".receipt")).to_contain_text("new.pdf")
+        for _ in range(80):
+            if target.exists():break
+            p.wait_for_timeout(300)
         assert target.read_bytes()==b"chunk-1chunk-2"
         assert not (source/"new.pdf").exists()
         assert (source/"old.pdf").exists() and (source/"copy.pdf").exists()
+        # Blocked copy outranks the last success receipt: home explains the new file.
+        expect(p.locator(".receipt")).to_contain_text("copy.pdf",timeout=12000)
+        expect(p.locator(".receipt")).to_contain_text("未检测到下载完成，已保留原位")
+        expect(p.locator(".receipt")).not_to_contain_text("已移入")
+        expect(p.locator(".receipt")).not_to_contain_text("调整授权")
         expect(p.locator(".attention")).to_contain_text("1 待核对")
-        capture(p,"74-auto-done")
+        capture(p,"74-blocked-over-last")
+        # The success record is still one entry in history.
         click("整理历史")
         expect(p.locator(".file-line")).to_have_count(1)
         expect(p.locator(".file-line")).to_contain_text("new.pdf")
         capture(p,"75-history-one")
         click("返回圆环")
+        # Clear the blocked copy from pending so the retained success receipt is shown.
+        expect(p.locator(".receipt")).to_contain_text("查看待核对项",timeout=8000)
+        p.locator(".receipt .auto-action").filter(has_text="查看待核对项").click()
+        expect(p.locator(".file-line")).to_have_count(1)
+        p.locator('button[aria-label="选择 copy.pdf"]').click()
+        p.locator(".bottom-actions button").filter(has_text="保留原位").click()
+        expect(p.locator(".file-line")).to_have_count(0,timeout=8000)
+        click("返回圆环")
+        expect(p.locator(".receipt")).to_contain_text("已移入「文档 / 来自下载」",timeout=8000)
+        expect(p.locator(".receipt")).to_contain_text("new.pdf")
+        expect(p.locator(".receipt .auto-action").filter(has_text="定位")).to_be_visible()
+        capture(p,"76-auto-done")
         # Case 6 action: undo from home restores the original name and position.
         p.locator(".receipt .auto-action").filter(has_text="撤销").click()
         expect(p.get_by_role("dialog")).to_contain_text("撤销 1 项")
@@ -472,7 +494,7 @@ def exercise(p,root,click,button,case):
         p.locator(".live-caption").click()
         expect(p.locator(".receipt")).to_contain_text("已暂停",timeout=5000)
         expect(p.locator(".receipt")).to_contain_text("恢复整理")
-        capture(p,"76-paused")
+        capture(p,"77-paused")
         click("恢复整理")
         expect(p.locator(".live-caption")).to_contain_text("自动整理中",timeout=8000)
         assert (source/"old.pdf").exists() and (source/"copy.pdf").exists()
@@ -486,7 +508,7 @@ def exercise(p,root,click,button,case):
         try:
             expect(p.locator(".receipt")).to_contain_text("目录身份已改变",timeout=22000)
             assert (source/"wait.pdf").exists()
-            capture(p,"77-target-replaced")
+            capture(p,"78-target-replaced")
         finally:
             docs.rmdir();old_docs.rename(docs)
         # 5B: turning off every automatic route leaves only suggestions.
@@ -500,11 +522,11 @@ def exercise(p,root,click,button,case):
         click("应用新设置")
         expect(p.locator(".receipt")).to_contain_text("当前只生成建议",timeout=15000)
         expect(p.locator(".auto-scope-btn")).to_contain_text("当前只生成建议")
-        capture(p,"78-suggest-only")
+        capture(p,"79-suggest-only")
         (source/"off.pdf.crdownload").write_bytes(b"no-auto-grant")
         p.wait_for_timeout(600)
         (source/"off.pdf.crdownload").rename(source/"off.pdf")
-        expect(p.locator(".attention")).to_contain_text("3 待核对",timeout=18000)
+        expect(p.locator(".attention")).to_contain_text("2 待核对",timeout=18000)
         expect(p.locator(".receipt")).to_contain_text("当前只生成建议")
         assert (source/"off.pdf").exists()
         for name in ("old.pdf","copy.pdf","new.pdf","wait.pdf","off.pdf"):
@@ -513,7 +535,85 @@ def exercise(p,root,click,button,case):
         p.locator(".attention").click()
         off_row=p.locator(".file-line").filter(has_text="off.pdf")
         expect(off_row).to_contain_text("文件类型未开启自动移动",timeout=12000)
-        capture(p,"79-no-grant-file")
+        capture(p,"80-no-grant-file")
+        # Hold both pending items so the next phase starts clean.
+        for name in ("off.pdf","wait.pdf"):
+            p.locator(f'button[aria-label="选择 {name}"]').click()
+        p.locator(".bottom-actions button").filter(has_text="保留原位").click()
+        expect(p.locator(".file-line")).to_have_count(0,timeout=8000)
+        click("返回圆环")
+
+        # Second 5A group: document auto route stays off; only a confirmed topic grants auto.
+        sample_name="星辰计划_报名通知.pdf"
+        sample_target=user/"文档"/"星辰计划"/sample_name
+        click("设置");click("调整整理方式")
+        click("下一步")
+        for name in ("文档按类型自动移动","图片按类型自动移动","视频按类型自动移动","音乐按类型自动移动"):
+            assert switch(name).get_attribute("aria-checked")!="true"
+        click("下一步");click("下一步");click("下一步")  # degree, recognition, samples
+        click("添加一个归组样例")
+        form=p.get_by_role("dialog")
+        expect(form).to_contain_text("新增归组样例")
+        form.locator("label").filter(has_text="文件名或标题必须包含").locator("input").fill("星辰计划")
+        form.locator("label").filter(has_text="允许的扩展名").locator("input").fill("pdf")
+        form.locator("label").filter(has_text="遇到这些词时跳过").locator("input").fill("答案、草稿")
+        form.locator("label").filter(has_text="子目录，可留空").locator("input").fill("星辰计划")
+        click("保存到设置")
+        expect(p.locator(".sample-line")).to_contain_text("星辰计划")
+        capture(p,"81-topic-setup")
+        click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("应用新设置")
+        expect(p.locator(".auto-scope-btn")).to_contain_text("1 条归组样例",timeout=15000)
+        p.locator(".auto-scope-btn").click()
+        dialog=p.get_by_role("dialog")
+        expect(dialog).to_contain_text("星辰计划")
+        expect(dialog).to_contain_text("归组样例")
+        capture(p,"82-topic-scope")
+        click("关闭对话框")
+        # Matching download: same-volume original name, exactly one move + one record.
+        t2=source/(sample_name+".crdownload")
+        with open(t2,"wb") as f:
+            f.write(b"topic-notice");f.flush();p.wait_for_timeout(600)
+        t2.rename(source/sample_name)
+        expect(p.locator(".receipt")).to_contain_text("还需等",timeout=6000)
+        assert not sample_target.exists()
+        expect(p.locator(".receipt")).to_contain_text("已移入「文档 / 星辰计划」",timeout=22000)
+        expect(p.locator(".receipt")).to_contain_text(sample_name)
+        assert sample_target.read_bytes()==b"topic-notice"
+        assert not (source/sample_name).exists()
+        assert (user/"文档"/"来自下载"/"new.pdf").exists() is False
+        capture(p,"83-topic-moved")
+        click("整理历史")
+        p.locator("input[type=search]").fill("星辰计划_报名通知")
+        expect(p.locator(".file-line")).to_have_count(1)
+        expect(p.locator(".file-line")).to_contain_text(sample_name)
+        capture(p,"84-topic-history")
+        p.locator("input[type=search]").fill("")
+        click("返回圆环")
+        # Undo the sample-driven archive from the retained success receipt.
+        p.locator(".receipt .auto-action").filter(has_text="撤销").click()
+        expect(p.get_by_role("dialog")).to_contain_text("撤销 1 项")
+        click("确认撤销")
+        expect(p.locator(".toast")).to_contain_text("已恢复 1 项",timeout=12000)
+        assert (source/sample_name).is_file() and not sample_target.exists()
+        # Negative cases: non-matching name and excluded word never move automatically.
+        nm=source/"普通资料.pdf"
+        (source/"普通资料.pdf.crdownload").write_bytes(b"no-sample-match")
+        p.wait_for_timeout(600)
+        (source/"普通资料.pdf.crdownload").rename(nm)
+        expect(p.locator(".attention")).to_contain_text("1 待核对",timeout=18000)
+        assert nm.is_file() and not list((user/"文档").rglob("普通资料.pdf"))
+        ex=source/"星辰计划_答案.pdf"
+        (source/"星辰计划_答案.pdf.crdownload").write_bytes(b"excluded-sample")
+        p.wait_for_timeout(600)
+        (source/"星辰计划_答案.pdf.crdownload").rename(ex)
+        expect(p.locator(".attention")).to_contain_text("2 待核对",timeout=18000)
+        assert ex.is_file() and not list((user/"文档").rglob("星辰计划_答案.pdf"))
+        capture(p,"85-topic-negatives")
+        p.locator(".attention").click()
+        excluded_row=p.locator(".file-line").filter(has_text="星辰计划_答案.pdf")
+        expect(excluded_row).to_contain_text("冲突或命中排除条件",timeout=12000)
         print("PASS autosort",flush=True)
         return
     if case=="onboarding":
@@ -749,9 +849,13 @@ def exercise(p,root,click,button,case):
     capture(p,"09-waiting",500)
     final=lab/"文档"/"学习"/"线性代数"/"期末模拟试卷"/"线性代数期末模拟试卷_D卷.pdf"
     assert not final.exists()
-    expect(p.locator(".receipt").get_by_text("线性代数期末模拟试卷_D卷.pdf")).to_be_visible(timeout=27000)
+    for _ in range(90):
+        if final.exists():break
+        p.wait_for_timeout(300)
     assert final.read_bytes()==(ROOT/"src-tauri"/"fixtures"/"linear.pdf").read_bytes()
     assert not (lab/"下载"/"004.pdf").exists()
+    # Blocked pending items outrank the success receipt on home.
+    expect(p.locator(".receipt")).to_contain_text("未检测到下载完成",timeout=8000)
     capture(p,"10-auto",1200)
     click("资料分组");capture(p,"11-groups")
     click_group=p.locator(".spoke").filter(has_text="线性代数").first
