@@ -1,4 +1,5 @@
 import { DossierBrowser } from './Batch'
+import { FileDetail } from './Detail'
 import { ModelInstaller } from './ModelInstaller'
 import { ReviewTools } from './ReviewTools'
 import { collectionKey, compileQuery, relatedVersions } from './library'
@@ -10,7 +11,6 @@ import {
   Check,
   Checkmark,
   Empty,
-  FolderOpen,
   IconBtn,
   KindIcon,
   Overlay,
@@ -565,16 +565,13 @@ function ItemDetail({
   }
   const submit = checked ?? item
   return (
-    <Overlay title={item.directory ? '文件夹保护' : '核对文件'} close={close}>
-      <div className="detail-title">
-        <KindIcon kind={item.kind} size={25} folder={item.directory} />
-        <strong>{item.name}</strong>
-        <IconBtn
-          label="定位原件"
-          icon={FolderOpen}
-          onClick={() => task('', () => call('locate', { id: item.id, history: false }))}
-        />
-      </div>
+    <FileDetail
+      item={item}
+      s={s}
+      close={close}
+      locate={() => task('', () => call('locate', { id: item.id, history: false }))}
+      plan={
+        <>
       <dl className="details">
         <dt>来源</dt>
         <dd>
@@ -719,31 +716,35 @@ function ItemDetail({
           )}
         </>
       )}
-      <div className="actions">
-        <button className="secondary" onClick={close}>
-          返回
-        </button>
-        {editable &&
-          (hasChanged || (!checked && (item.directory || !canSelect(item))) ? (
-            <button className="primary" onClick={check}>
-              {item.directory ? '允许检查此文件夹' : '检查新去向'}
-              <ArrowRight size={16} />
-            </button>
-          ) : (
-            <button
-              className="primary"
-              onClick={() => {
-                if (checked && !item.directory) customized(checked)
-                close()
-                approve([submit], item.directory, after)
-              }}
-            >
-              {item.directory ? '确认整夹移动' : '仅本次采用'}
-              <Check size={16} />
-            </button>
-          ))}
-      </div>
-    </Overlay>
+        </>
+      }
+      actions={
+        <div className="actions">
+          <button className="secondary" onClick={close}>
+            返回
+          </button>
+          {editable &&
+            (hasChanged || (!checked && (item.directory || !canSelect(item))) ? (
+              <button className="primary" onClick={check}>
+                {item.directory ? '允许检查此文件夹' : '检查新去向'}
+                <ArrowRight size={16} />
+              </button>
+            ) : (
+              <button
+                className="primary"
+                onClick={() => {
+                  if (checked && !item.directory) customized(checked)
+                  close()
+                  approve([submit], item.directory, after)
+                }}
+              >
+                {item.directory ? '确认整夹移动' : '仅本次采用'}
+                <Check size={16} />
+              </button>
+            ))}
+        </div>
+      }
+    />
   )
 }
 export function ReviewPage({

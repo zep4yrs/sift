@@ -424,6 +424,7 @@ function App() {
             s={s}
             label="归档"
             plan={dialog}
+            task={task}
             proceed={(disabled) => (
               <div className="actions">
                 <button className="secondary" onClick={() => show(null)}>
@@ -447,6 +448,7 @@ function App() {
             s={s}
             label="撤销"
             plan={dialog}
+            task={task}
             proceed={(disabled) => (
               <div className="actions">
                 <button className="secondary" onClick={() => show(null)}>

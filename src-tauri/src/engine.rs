@@ -8,7 +8,7 @@ use crate::{
     store::Store,
     watcher::{Event, Watch},
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -42,6 +42,27 @@ pub struct Snapshot {
     pub revision: u64,
     pub waiting: usize,
     pub sample_ready: bool,
+    /// Count of bounded content-preview reads actually started. Rejected
+    /// requests (permission, protection, identity) do not increase it.
+    pub preview_reads: u64,
+}
+/// Immutable description of one authorised preview read. No file content is
+/// kept by the engine; only this metadata crosses the lock boundary.
+#[derive(Clone, Debug)]
+pub struct PreviewJob {
+    pub id: String,
+    pub version: String,
+    pub object: String,
+    pub path: PathBuf,
+    pub stamp: Stamp,
+    active_revision: String,
+    epoch: u64,
+    seq: u64,
+}
+#[derive(Clone, Debug)]
+struct PreviewLease {
+    id: String,
+    version: String,
 }
 #[derive(Clone)]
 struct Incoming {
@@ -95,6 +116,10 @@ pub struct Engine {
     index: indexing::Indexing,
     preview_ids: Vec<String>,
     disk_keys: HashSet<String>,
+    preview_epoch: u64,
+    preview_seq: u64,
+    preview: Option<PreviewLease>,
+    preview_reads: u64,
 }
 impl Engine {
     pub fn open(db_path: &Path, lab: Option<PathBuf>) -> Result<Self> {
@@ -145,6 +170,10 @@ impl Engine {
             preview_ids: Vec::new(),
             disk_keys: cache.keys().cloned().collect(),
             cache,
+            preview_epoch: 0,
+            preview_seq: 0,
+            preview: None,
+            preview_reads: 0,
         };
         if app.active.is_some() {
             app.rebaseline(true)?;
@@ -152,10 +181,21 @@ impl Engine {
         Ok(app)
     }
     pub fn state(&self) -> Result<Snapshot> {
+        let active_revision = self
+            .active
+            .as_ref()
+            .map(|a| a.revision.clone())
+            .unwrap_or_default();
         let mut inbox: Vec<Item> = self
             .inbox
             .values()
-            .filter_map(|i| self.plans.get(i).map(|p| p.item.clone()))
+            .filter_map(|i| {
+                self.plans.get(i).map(|p| {
+                    let mut item = p.item.clone();
+                    item.preview_version = self.version_for(&active_revision, &p.stamp.object);
+                    item
+                })
+            })
             .collect();
         for file in self.incoming.values() {
             if file.stamp.directory {
@@ -163,6 +203,7 @@ impl Engine {
             }
             let mut item = archive::empty_item(&file.path, &file.stamp);
             item.id = format!("wait-{}", file.stamp.object);
+            item.preview_version = self.version_for(&active_revision, &file.stamp.object);
             item.scope = "新增".into();
             item.block(
                 State::Waiting,
@@ -214,7 +255,16 @@ impl Engine {
                 .lab
                 .as_ref()
                 .is_some_and(|d| !d.join("示例已投递").exists()),
+            preview_reads: self.preview_reads,
         })
+    }
+    fn version_for(&self, active_revision: &str, object: &str) -> String {
+        format!("{active_revision}:{}:{object}", self.preview_epoch)
+    }
+    fn invalidate_preview(&mut self) {
+        self.preview = None;
+        self.preview_epoch = self.preview_epoch.wrapping_add(1);
+        self.preview_seq = self.preview_seq.wrapping_add(1);
     }
     pub fn notice(&mut self, n: String) {
         if self.notices.last() != Some(&n) {
@@ -278,6 +328,7 @@ impl Engine {
         if self.paused == paused {
             return Ok(());
         }
+        self.invalidate_preview();
         if !paused {
             self.check_log()?;
         }
@@ -313,6 +364,7 @@ impl Engine {
     }
     pub fn trial(&mut self, c: Config, read_limit: usize) -> Result<Scan> {
         self.trial = None;
+        self.invalidate_preview();
         self.cancel.store(false, Ordering::Release);
         let roots = guard::bindings(&c, self.lab.as_deref())?;
         let a = Active {
@@ -372,6 +424,7 @@ impl Engine {
         self.active = Some(a.clone());
         self.paused = paused;
         self.stop.store(paused, Ordering::SeqCst);
+        self.invalidate_preview();
         self.trial = None;
         self.semantic = Default::default();
         self.plans.clear();
@@ -806,6 +859,9 @@ impl Engine {
             {
                 plan.item.state = State::Ready;
             }
+            if retain {
+                plan.item.preview_version = self.version_for(&a.revision, &plan.stamp.object);
+            }
             scan.items.push(plan.item.clone());
             if retain {
                 self.plans.insert(plan.item.id.clone(), plan);
@@ -842,10 +898,12 @@ impl Engine {
     pub fn scan(&mut self, limit: usize) -> Result<Scan> {
         self.cancel.store(false, Ordering::Release);
         let a = self.active.clone().context("请先完成设置")?;
+        self.invalidate_preview();
         self.list(&a, limit.min(64), true)
     }
     /// Re-plan just the inbox. Refresh does not promote a missed download into an automatic move.
     pub fn refresh_inbox(&mut self, limit: usize) -> Result<()> {
+        self.invalidate_preview();
         self.cancel.store(false, Ordering::Release);
         let a = self.active.clone().context("请先完成设置")?;
         let mut files: Vec<_> = self
@@ -965,19 +1023,25 @@ impl Engine {
         p.item.state = State::Review;
         p.item.automatic = false;
         p.expires = now() + 120_000;
-        let item = p.item.clone();
+        let object = p.stamp.object.clone();
+        self.invalidate_preview();
+        let mut item = p.item.clone();
+        item.preview_version = self.version_for(&a.revision, &object);
         self.plans.insert(item.id.clone(), p);
         Ok(item)
     }
     pub fn customize(&mut self, choice: &Choice) -> Result<Item> {
-        let a = self.active.as_ref().context("未完成设置")?;
+        let a = self.active.clone().context("未完成设置")?;
         let mut p = self
             .plans
             .get(&choice.id)
             .context("此预览已过期")?
-            .customize(choice, a, &self.db)?;
+            .customize(choice, &a, &self.db)?;
         p.item.id = id();
-        let item = p.item.clone();
+        let object = p.stamp.object.clone();
+        self.invalidate_preview();
+        let mut item = p.item.clone();
+        item.preview_version = self.version_for(&a.revision, &object);
         self.plans.insert(item.id.clone(), p);
         Ok(item)
     }
@@ -1013,6 +1077,7 @@ impl Engine {
         // Discard every preview of the same file, including customized copies.
         self.plans
             .retain(|_, p| !modified.contains(&p.stamp.object));
+        self.invalidate_preview();
         self.save_inbox()?;
         self.revision += 1;
         Ok(())
@@ -1051,6 +1116,7 @@ impl Engine {
             "每次请确认 1 至 10000 项"
         );
         self.check_log()?;
+        self.invalidate_preview();
         let mut report = Report {
             batch: id(),
             ..Default::default()
@@ -1124,6 +1190,7 @@ impl Engine {
     ) -> Result<Report> {
         self.cancel.store(false, Ordering::Release);
         self.check_log()?;
+        self.invalidate_preview();
         let a = self.active.clone().context("配置暂不可用")?;
         let mut report = Report::default();
         let mut batches = HashSet::new();
@@ -1665,12 +1732,180 @@ impl Engine {
                 "GLM-OCR 的建议需要你确认，本次复核没有移动文件",
             );
         }
-        let item = new.item.clone();
+        self.invalidate_preview();
+        let mut item = new.item.clone();
+        item.preview_version = self.version_for(&a.revision, &old.stamp.object);
         if old.item.scope == "新增" {
             self.enqueue(new)
         } else {
             self.plans.insert(item.id.clone(), new);
         }
         Ok(item)
+    }
+    /// Read-only preview begins here. Only a plan item id and the current
+    /// preview version are accepted; the client never supplies a path.
+    pub fn preview_begin(&mut self, id: &str, version: &str) -> Result<PreviewJob> {
+        // Any new request releases the previous lease and invalidates its job.
+        self.preview = None;
+        self.preview_seq = self.preview_seq.wrapping_add(1);
+        let a = self.active.clone().context("请先完成设置")?;
+        ensure!(
+            a.config.mode != Mode::Rules,
+            "规则自动模式只使用文件名和类型，不读取内容"
+        );
+        ensure!(
+            a.config.read_content,
+            "本机内容读取已关闭，无法查看原件。可在设置中开启「本机内容识别」"
+        );
+        if let Some(object) = id.strip_prefix("wait-") {
+            let file = self
+                .incoming
+                .values()
+                .find(|v| v.stamp.object == object)
+                .context("文件观察已结束，请刷新后再查看")?;
+            let expected = self.version_for(&a.revision, &file.stamp.object);
+            ensure!(version == expected, "清单已更新，请重新打开这份文件");
+            bail!("文件仍在下载或写入中，暂不读取内容");
+        }
+        let p = self
+            .plans
+            .get(id)
+            .context("此文件已不在当前清单中，请刷新后再查看")?
+            .clone();
+        ensure!(
+            p.item.state != State::Protected,
+            "受保护对象不读取内容 · {}",
+            p.item.reason
+        );
+        ensure!(
+            p.item.state != State::Waiting,
+            "文件仍在写入或等待中，暂不读取 · {}",
+            p.item.reason
+        );
+        ensure!(!p.stamp.directory, "文件夹默认保留原位，不读取内部内容");
+        ensure!(
+            !p.item.name.starts_with('.') && !guard::is_temp(&p.item.name),
+            "文件仍在写入中，暂不读取内容"
+        );
+        let path = p.item.from.clone();
+        let ext = extension(&path);
+        ensure!(
+            matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "txt" | "pdf"),
+            "暂不支持预览此格式 · 仅支持 JPG、PNG、TXT 和 PDF 首页"
+        );
+        if ext != "txt" {
+            ensure!(
+                p.stamp.size <= reader::MAX_BYTES,
+                "文件超过 24 MiB 预览上限，未读取原件"
+            );
+        }
+        ensure!(p.stamp.size > 0, "空文件没有可预览的内容");
+        let dir = path.parent().context("来源不可用")?;
+        ensure!(
+            a.config.sources.iter().any(|s| key(s) == key(dir)),
+            "来源已撤销授权，未读取原件"
+        );
+        guard::verify_root(&a, dir).map_err(|e| anyhow!("来源当前不可用，未读取原件 · {e}"))?;
+        ensure!(!a.config.blocked(&path), "该位置已排除，不读取内容");
+        let current = guard::regular(&path)
+            .map_err(|e| anyhow!("文件已不在原位或无法核验身份，未读取原件 · {e}"))?;
+        ensure!(
+            current == p.stamp,
+            "文件身份已变化（可能已被替换或修改），未读取原件"
+        );
+        ensure!(
+            p.revision == a.revision && now() < p.expires,
+            "设置或清单已更新，请重新打开这份文件"
+        );
+        let expected = self.version_for(&a.revision, &p.stamp.object);
+        ensure!(
+            version == expected,
+            "清单或整理计划已更新，请重新打开这份文件"
+        );
+        self.preview_reads += 1;
+        let seq = self.preview_seq;
+        self.preview = Some(PreviewLease {
+            id: p.item.id.clone(),
+            version: version.to_owned(),
+        });
+        Ok(PreviewJob {
+            id: p.item.id.clone(),
+            version: version.to_owned(),
+            object: p.stamp.object.clone(),
+            path,
+            stamp: p.stamp,
+            active_revision: a.revision,
+            epoch: self.preview_epoch,
+            seq,
+        })
+    }
+    fn check_preview(&self, job: &PreviewJob) -> Result<()> {
+        ensure!(
+            self.preview_seq == job.seq,
+            "预览已切换、关闭或失效，结果已丢弃"
+        );
+        let a = self.active.as_ref().context("设置已变化，预览结果已丢弃")?;
+        ensure!(
+            a.config.mode != Mode::Rules && a.config.read_content,
+            "内容读取已关闭或处于规则模式，预览结果已丢弃"
+        );
+        ensure!(
+            a.revision == job.active_revision && self.preview_epoch == job.epoch,
+            "设置或清单已更新，预览结果已丢弃"
+        );
+        let p = self
+            .plans
+            .get(&job.id)
+            .context("文件已不在当前清单中，预览结果已丢弃")?;
+        ensure!(
+            p.revision == a.revision && p.stamp == job.stamp && p.stamp.object == job.object,
+            "文件或整理计划已变化，预览结果已丢弃"
+        );
+        ensure!(
+            p.item.state != State::Protected && p.item.state != State::Waiting,
+            "文件状态已变化，预览结果已丢弃"
+        );
+        ensure!(
+            guard::regular(&job.path).is_ok_and(|s| s == job.stamp),
+            "文件身份在读取期间发生变化，预览结果已丢弃"
+        );
+        Ok(())
+    }
+    /// Re-validate under the session lock before any bytes are returned. A
+    /// late result from a closed, switched or revoked preview is discarded.
+    pub fn preview_finish(
+        &mut self,
+        job: &PreviewJob,
+        outcome: Result<reader::Preview>,
+    ) -> Result<reader::Preview> {
+        if self.preview_seq != job.seq {
+            return Err(anyhow!("预览已切换、关闭或失效，结果已丢弃"));
+        }
+        if let Err(e) = self.check_preview(job) {
+            self.preview = None;
+            return Err(e);
+        }
+        match outcome {
+            Ok(result) => Ok(result),
+            Err(e) => {
+                self.preview = None;
+                Err(e)
+            }
+        }
+    }
+    /// Closing or switching releases the lease. Mismatched late releases are
+    /// ignored so they can never clear a newer preview of another file.
+    pub fn preview_release(&mut self, id: &str, version: &str) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|l| l.id == id && l.version == version)
+        {
+            self.preview = None;
+            self.preview_seq = self.preview_seq.wrapping_add(1);
+        }
+    }
+    pub fn preview_active(&self) -> bool {
+        self.preview.is_some()
     }
 }

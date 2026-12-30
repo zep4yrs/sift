@@ -381,6 +381,8 @@ pub struct Item {
     pub scope: String,
     pub automatic: bool,
     pub remaining: u32,
+    #[serde(default)]
+    pub preview_version: String,
 }
 impl Item {
     pub fn block(&mut self, s: State, why: impl ToString) {

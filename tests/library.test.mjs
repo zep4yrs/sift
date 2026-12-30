@@ -8,6 +8,7 @@ import {
   relatedVersions,
   reviewSummary,
 } from '../src/library.ts'
+import { previewBlockedReason, previewCaption, previewDataUrl } from '../src/preview.ts'
 const when = new Date(2026, 0, 2, 15, 32)
 const stamp = (y, m, d, h = 4) => new Date(y, m - 1, d, h, 0, 0).getTime()
 const sample = (name, fields = {}) => ({
@@ -165,4 +166,51 @@ test('quoted literals and unseparated file names keep their full text', () => {
   assert.deepEqual(hits('“004.pdf”'), ['004.pdf'])
   assert.deepEqual(hits('carryover(1).zip'), ['carryover(1).zip'])
   assert.deepEqual(hits('上个月的pdf，不要论文'), ['Filing_2025.PDF'])
+})
+
+const previewItem = (name, fields = {}) => ({
+  id: 'id-' + name,
+  name,
+  from: 'D:\\下载\\' + name,
+  to: 'D:\\文档\\' + name,
+  kind: 'document',
+  directory: false,
+  reason: '',
+  group: '',
+  state: 'ready',
+  size: 100,
+  scope: '存量',
+  automatic: false,
+  remaining: 0,
+  previewVersion: 'rev:1:obj',
+  insight: { title: '', origin: '', topic: '', evidence: '', bundle: '', suggestion: '', conflict: false, uncertain: false },
+  ...fields,
+})
+const previewSnap = (config = {}) => ({
+  config: { mode: 'smart', readContent: true, ...config },
+})
+test('preview stays collapsed behind explicit permission, format and state gates', () => {
+  const item = previewItem('笔记.txt')
+  assert.equal(previewBlockedReason(item, previewSnap()), '')
+  assert.match(previewBlockedReason(item, previewSnap({ readContent: false })), /内容读取已关闭/)
+  assert.match(previewBlockedReason(item, previewSnap({ mode: 'rules' })), /规则自动模式/)
+  assert.match(previewBlockedReason(previewItem('说明.docx'), previewSnap()), /暂不支持预览此格式/)
+  assert.match(previewBlockedReason(previewItem('旅行.jpg', { state: 'protected', reason: '受保护' }), previewSnap()), /受保护对象/)
+  assert.match(previewBlockedReason(previewItem('下载中.pdf', { state: 'waiting' }), previewSnap()), /写入中/)
+  assert.match(previewBlockedReason(previewItem('文件夹', { directory: true }), previewSnap()), /文件夹/)
+  assert.match(previewBlockedReason(previewItem('笔记.txt', { previewVersion: '' }), previewSnap()), /清单已更新/)
+})
+test('preview captions describe text truncation, PDF first page and thumbnail side', () => {
+  assert.equal(previewCaption({ kind: 'text', encoding: 'UTF-8' }), '文本 · UTF-8 · 已显示全文')
+  assert.equal(
+    previewCaption({ kind: 'text', encoding: 'GBK', truncated: true, limit: 32768 }),
+    '文本 · GBK · 只显示开头 32 KiB，后面内容没有读取',
+  )
+  assert.equal(previewCaption({ kind: 'pdf', width: 400, height: 533, pages: 2 }), 'PDF 首页 · 400 × 533 · 共 2 页，只渲染第 1 页')
+  assert.equal(
+    previewCaption({ kind: 'image', width: 1280, height: 720 }),
+    '图片缩略图 · 1280 × 720 · 等比缩小，长边不超过 1280 像素',
+  )
+  assert.equal(previewDataUrl({ kind: 'image', mime: 'image/png', data: 'AAAA' }), 'data:image/png;base64,AAAA')
+  assert.equal(previewDataUrl({ kind: 'text', text: 'no image' }), '')
 })

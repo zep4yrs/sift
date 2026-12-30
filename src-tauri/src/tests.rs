@@ -2609,3 +2609,321 @@ fn topic_corpus_covers_names_titles_and_negative_controls() {
     assert_eq!(counted, [32, 8, 80]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn preview_text_encodings_and_limits() {
+    use crate::reader::{preview_decode, PREVIEW_TEXT_LIMIT};
+    let sample = "预览标题\n第二行，UTF-8 文本";
+    let r = preview_decode("txt", sample.as_bytes(), false).unwrap();
+    assert_eq!(r.kind, "text");
+    assert_eq!(r.encoding, "UTF-8");
+    assert_eq!(r.text, sample);
+    assert!(!r.truncated);
+    let mut bom = vec![0xEF, 0xBB, 0xBF];
+    bom.extend_from_slice(sample.as_bytes());
+    let r = preview_decode("txt", &bom, false).unwrap();
+    assert_eq!(r.encoding, "UTF-8");
+    assert_eq!(r.text, sample);
+    assert!(!r.text.starts_with('\u{feff}'));
+    let mut le = vec![0xFF, 0xFE];
+    for unit in sample.encode_utf16() {
+        le.extend_from_slice(&unit.to_le_bytes());
+    }
+    let r = preview_decode("txt", &le, false).unwrap();
+    assert_eq!(r.encoding, "UTF-16LE");
+    assert_eq!(r.text, sample);
+    let mut be = vec![0xFE, 0xFF];
+    for unit in sample.encode_utf16() {
+        be.extend_from_slice(&unit.to_be_bytes());
+    }
+    let r = preview_decode("txt", &be, false).unwrap();
+    assert_eq!(r.encoding, "UTF-16BE");
+    assert_eq!(r.text, sample);
+    let gbk_text = "中文编码测试：拾序只读预览";
+    let (gbk, _, _) = encoding_rs::GBK.encode(gbk_text);
+    let r = preview_decode("txt", &gbk, false).unwrap();
+    assert_eq!(r.encoding, "GBK");
+    assert_eq!(r.text, gbk_text);
+    let long = "A".repeat(PREVIEW_TEXT_LIMIT + 100);
+    let r = preview_decode("txt", long.as_bytes(), true).unwrap();
+    assert!(r.truncated);
+    assert_eq!(r.text.len(), PREVIEW_TEXT_LIMIT);
+    assert_eq!(r.limit, PREVIEW_TEXT_LIMIT);
+    assert!(preview_decode("txt", b"abc\0def", false).is_err());
+    let unsupported = preview_decode("docx", b"PK", false)
+        .unwrap_err()
+        .to_string();
+    assert!(unsupported.contains("暂不支持"), "{unsupported}");
+}
+
+#[test]
+fn preview_images_are_bounded_and_explain_failures() {
+    use crate::reader::preview_decode;
+    let png = preview_decode("png", include_bytes!("../fixtures/preview-wide.png"), false).unwrap();
+    assert_eq!(png.kind, "image");
+    assert_eq!((png.width, png.height), (1280, 720));
+    assert_eq!(png.mime, "image/png");
+    assert!(png.data.starts_with("iVBORw0KGgo"));
+    let jpg = preview_decode(
+        "jpg",
+        include_bytes!("../fixtures/preview-photo.jpg"),
+        false,
+    )
+    .unwrap();
+    assert_eq!((jpg.width, jpg.height), (1280, 960));
+    let small = preview_decode("png", include_bytes!("../fixtures/linear.png"), false).unwrap();
+    assert_eq!((small.width, small.height), (1200, 700));
+    let huge = preview_decode("png", include_bytes!("../fixtures/preview-huge.png"), false)
+        .unwrap_err()
+        .to_string();
+    assert!(huge.contains("像素预算"), "{huge}");
+    let bad = preview_decode("png", b"not an image", false)
+        .unwrap_err()
+        .to_string();
+    assert!(bad.contains("损坏") || bad.contains("不受支持"), "{bad}");
+}
+
+#[test]
+fn preview_pdf_renders_only_first_page_and_handles_encryption_and_damage() {
+    use crate::reader::preview_decode;
+    let single = preview_decode("pdf", include_bytes!("../fixtures/linear.pdf"), false).unwrap();
+    assert_eq!(single.kind, "pdf");
+    assert_eq!(single.pages, 1);
+    assert!(single.width <= 1280 && single.height <= 1280);
+    assert!(single.data.starts_with("iVBORw0KGgo"));
+    let two = preview_decode(
+        "pdf",
+        include_bytes!("../fixtures/preview-two-pages.pdf"),
+        false,
+    )
+    .unwrap();
+    assert_eq!(two.pages, 2);
+    // Page 1 is 300x400 pt (400x533 DIP at 96 dpi); page 2 is 600x200 pt.
+    assert_eq!((two.width, two.height), (400, 533));
+    let enc = preview_decode(
+        "pdf",
+        include_bytes!("../fixtures/preview-encrypted.pdf"),
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(enc.contains("已加密"), "{enc}");
+    let wrong = preview_decode("pdf", b"plain text", false)
+        .unwrap_err()
+        .to_string();
+    assert!(wrong.contains("PDF 扩展名不符"), "{wrong}");
+    let bad = preview_decode("pdf", b"%PDF-1.4\nnot a pdf body", false)
+        .unwrap_err()
+        .to_string();
+    assert!(bad.contains("损坏") || bad.contains("无法"), "{bad}");
+}
+
+#[test]
+fn preview_pipe_times_out_with_a_clear_reason() {
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.args(["/c", "ping -n 6 127.0.0.1 >nul"]);
+    let start = std::time::Instant::now();
+    let err = crate::reader::pipe_with_timeout(
+        cmd,
+        vec![],
+        1024,
+        std::time::Duration::from_millis(250),
+        None,
+        "预览读取超时（测试），原件未动，结果已丢弃",
+        "本机预览未完成",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("超时"), "{err}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn preview_guards_permissions_identity_version_and_switching() {
+    use crate::reader::{Preview, PREVIEW_TEXT_LIMIT};
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    let note = source.join("笔记.txt");
+    let second = source.join("另一份.txt");
+    let photo = source.join("旅行相册.jpg");
+    let companion = source.join("旅行相册.xmp");
+    let docx = source.join("说明.docx");
+    let big = source.join("超大.pdf");
+    fs::write(&note, "预览内容：UTF-8 文本").unwrap();
+    fs::write(&second, "另一份文件的内容").unwrap();
+    fs::write(&photo, include_bytes!("../fixtures/preview-photo.jpg")).unwrap();
+    fs::write(&companion, "xmp").unwrap();
+    fs::write(&docx, b"PK not a preview format").unwrap();
+    fs::File::create(&big)
+        .unwrap()
+        .set_len(24 * 1024 * 1024 + 1)
+        .unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    let find = |name: &str| scan.items.iter().find(|i| i.name == name).unwrap().clone();
+    let a = find("笔记.txt");
+    let b = find("另一份.txt");
+    let original_stamp = stamp(&note).unwrap();
+    let entries_before = app.state().unwrap().entries.len();
+    let before = app.state().unwrap().preview_reads;
+    assert_eq!(before, 0);
+    assert!(!a.preview_version.is_empty());
+    // First read succeeds, returns only content and does not move or index.
+    let job = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let result = app
+        .preview_finish(&job, crate::reader::preview(&job.path, &job.stamp, None))
+        .unwrap();
+    assert_eq!(result.kind, "text");
+    assert!(result.text.contains("预览内容"));
+    assert_eq!(app.state().unwrap().preview_reads, 1);
+    assert_eq!(app.state().unwrap().entries.len(), entries_before);
+    assert_eq!(app.index_progress().phase, "idle");
+    assert_eq!(stamp(&note).unwrap(), original_stamp);
+    assert_eq!(fs::read_to_string(&note).unwrap(), "预览内容：UTF-8 文本");
+    assert!(app.preview_active());
+    app.preview_release(&a.id, &a.preview_version);
+    assert!(!app.preview_active());
+    // Fast switching: a late result of the previous file is discarded.
+    let job_a = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job_b = app.preview_begin(&b.id, &b.preview_version).unwrap();
+    let late = app.preview_finish(
+        &job_a,
+        Ok(Preview {
+            kind: "text".into(),
+            text: "旧文件内容".into(),
+            encoding: "UTF-8".into(),
+            ..Default::default()
+        }),
+    );
+    assert!(late.is_err(), "late result must be discarded");
+    assert!(late.unwrap_err().to_string().contains("丢弃"));
+    assert!(app.preview_active());
+    let fresh = app
+        .preview_finish(
+            &job_b,
+            crate::reader::preview(&job_b.path, &job_b.stamp, None),
+        )
+        .unwrap();
+    assert!(fresh.text.contains("另一份文件"));
+    app.preview_release(&a.id, &a.preview_version);
+    assert!(
+        app.preview_active(),
+        "stale release must not clear a newer preview"
+    );
+    app.preview_release(&b.id, &b.preview_version);
+    assert!(!app.preview_active());
+    let reads = app.state().unwrap().preview_reads;
+    // Protected objects, unsupported formats and oversized files never read.
+    let protected = find("旅行相册.jpg");
+    assert_eq!(protected.state, State::Protected);
+    let err = app
+        .preview_begin(&protected.id, &protected.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("受保护"), "{err}");
+    let unsupported = app
+        .preview_begin(&find("说明.docx").id, &find("说明.docx").preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(unsupported.contains("暂不支持"), "{unsupported}");
+    let oversized = app
+        .preview_begin(&find("超大.pdf").id, &find("超大.pdf").preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(oversized.contains("24 MiB"), "{oversized}");
+    // Stale version and stale plan are rejected without a read.
+    let stale = app
+        .preview_begin(&a.id, "old-version")
+        .unwrap_err()
+        .to_string();
+    assert!(stale.contains("更新"), "{stale}");
+    assert_eq!(app.state().unwrap().preview_reads, reads);
+    // Replaced file identity is rejected before any read.
+    fs::write(&note, "已经被替换成不同长度的内容").unwrap();
+    let changed = app
+        .preview_begin(&a.id, &a.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        changed.contains("身份已变化") || changed.contains("变化"),
+        "{changed}"
+    );
+    assert_eq!(app.state().unwrap().preview_reads, reads);
+    // Plan update invalidates an existing lease and old version.
+    let scan = app.scan(0).unwrap();
+    let a = scan
+        .items
+        .iter()
+        .find(|i| i.name == "笔记.txt")
+        .unwrap()
+        .clone();
+    let job = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let _ = app
+        .preview_finish(&job, crate::reader::preview(&job.path, &job.stamp, None))
+        .unwrap();
+    assert!(app.preview_active());
+    app.pause(true).unwrap();
+    assert!(!app.preview_active());
+    let stale = app
+        .preview_begin(&a.id, &a.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(stale.contains("更新"), "{stale}");
+    // Closed read permission and rule mode refuse before reading.
+    app.pause(false).unwrap();
+    start(&mut app, |c| c.read_content = false);
+    let scan = app.scan(0).unwrap();
+    let n = scan.items.iter().find(|i| i.name == "另一份.txt").unwrap();
+    let closed = app
+        .preview_begin(&n.id, &n.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(closed.contains("内容读取已关闭"), "{closed}");
+    let reads = app.state().unwrap().preview_reads;
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.mode = Mode::Rules;
+    });
+    let scan = app.scan(0).unwrap();
+    let n = scan.items.iter().find(|i| i.name == "另一份.txt").unwrap();
+    let rules = app
+        .preview_begin(&n.id, &n.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(rules.contains("规则"), "{rules}");
+    assert_eq!(app.state().unwrap().preview_reads, reads);
+    // Long TXT is bounded to 32 KiB and reports truncation.
+    let long = "长".repeat(PREVIEW_TEXT_LIMIT / 3 + 500);
+    fs::write(&second, &long).unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    let n = scan.items.iter().find(|i| i.name == "另一份.txt").unwrap();
+    let job = app.preview_begin(&n.id, &n.preview_version).unwrap();
+    let result = app
+        .preview_finish(&job, crate::reader::preview(&job.path, &job.stamp, None))
+        .unwrap();
+    assert!(result.truncated);
+    assert!(result.text.len() <= PREVIEW_TEXT_LIMIT);
+    assert_eq!(result.limit, PREVIEW_TEXT_LIMIT);
+    // Encrypted, damaged and timed-out reads fail with explanations and no
+    // residual preview lease.
+    for (name, bytes, needle) in [
+        (
+            "加密.pdf",
+            include_bytes!("../fixtures/preview-encrypted.pdf").to_vec(),
+            "已加密",
+        ),
+        ("损坏.pdf", b"%PDF-1.4\nbroken".to_vec(), "损坏"),
+    ] {
+        fs::write(source.join(name), bytes).unwrap();
+        let scan = app.scan(0).unwrap();
+        let item = scan.items.iter().find(|i| i.name == name).unwrap().clone();
+        let job = app.preview_begin(&item.id, &item.preview_version).unwrap();
+        let outcome = crate::reader::preview(&job.path, &job.stamp, None);
+        let err = app.preview_finish(&job, outcome).unwrap_err().to_string();
+        assert!(err.contains(needle), "{name}: {err}");
+        assert!(!app.preview_active());
+    }
+}

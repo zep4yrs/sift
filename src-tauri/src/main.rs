@@ -209,6 +209,14 @@ enum Op {
     Recheck {
         id: String,
     },
+    Preview {
+        id: String,
+        version: String,
+    },
+    ReleasePreview {
+        id: String,
+        version: String,
+    },
     Locate {
         id: String,
         history: bool,
@@ -385,6 +393,35 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
             let _ = app.emit("sift-change", ());
             return Ok(json!(ctl.models.status().phase_ready()));
         }
+        Op::Preview { id, version } => {
+            // Reading and rendering run outside the session lock. The engine
+            // re-validates permission, plan version and file identity both
+            // before the read and again before the result is released.
+            let job = {
+                let mut session = ctl
+                    .session
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
+                session.engine.preview_begin(id, version)?
+            };
+            let outcome = reader::preview(&job.path, &job.stamp, None);
+            let result = {
+                let mut session = ctl
+                    .session
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
+                session.engine.preview_finish(&job, outcome)?
+            };
+            return Ok(json!(result));
+        }
+        Op::ReleasePreview { id, version } => {
+            let mut session = ctl
+                .session
+                .lock()
+                .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
+            session.engine.preview_release(id, version);
+            return Ok(json!(true));
+        }
         Op::Pick => {
             let path = rfd::FileDialog::new()
                 .set_title("选择一个本地文件夹")
@@ -536,7 +573,9 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
         | Op::OpenVisionFolder
         | Op::PauseVision
         | Op::ClearVisionCache
-        | Op::VisionLink { .. } => unreachable!(),
+        | Op::VisionLink { .. }
+        | Op::Preview { .. }
+        | Op::ReleasePreview { .. } => unreachable!(),
     }
     ctl.sync(&s.engine);
     Ok(Value::Null)
@@ -751,9 +790,18 @@ fn main() {
         }
         std::process::exit(2);
     }
-    if flag.is_some_and(|s| s == "--local-reader") {
+    if flag.as_ref().is_some_and(|s| s == "--local-reader") {
         if let Some(ext) = args.next().and_then(|s| s.into_string().ok()) {
             if reader::worker(&ext).is_ok() {
+                return;
+            }
+        }
+        std::process::exit(2);
+    }
+    if flag.as_ref().is_some_and(|s| s == "--local-preview") {
+        if let Some(ext) = args.next().and_then(|s| s.into_string().ok()) {
+            let truncated = args.next().is_some_and(|v| v == "1");
+            if reader::preview_worker(&ext, truncated).is_ok() {
                 return;
             }
         }
