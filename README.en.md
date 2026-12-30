@@ -1,41 +1,113 @@
-# Sift · 拾序
+<p align="center">
+  <img src="src-tauri/icons/128x128.png" alt="" width="74" height="74">
+</p>
 
-Sift is a local file organizer for Windows x64. It can read a title from a scan, turn a name like `004.pdf` into a useful filename, and move it next to the rest of the project. The original name stays searchable in your history.
+<h1 align="center">Sift · 拾序</h1>
 
-[Get Sift](https://github.com/zep4yrs/sift/releases/latest) · [CNB downloads](https://cnb.cool/feng-qiao/sift/-/releases) · [Try the walkthrough](https://work.feng-qiao.top/en/works/sift) · [中文](README.md)
+<p align="center"><strong>Download 004.pdf. File it as Annual Report.pdf.</strong><br>
+Only remember the old name? Search for 004.</p>
 
-![The ring previews a collection, its size, most recent file and location](docs/screens/56-orbit-inspect.png)
+<p align="center">
+  <a href="https://github.com/zep4yrs/sift/releases/latest"><strong>Get Sift for Windows</strong></a> ·
+  <a href="https://cnb.cool/feng-qiao/sift/-/releases">CNB mirror</a> ·
+  <a href="https://work.feng-qiao.top/en/works/sift?watch=auto-sort">Watch the 34-second demo</a> ·
+  <a href="https://work.feng-qiao.top/en/manual/sift">Guide</a> ·
+  <a href="README.md">中文</a>
+</p>
 
-## What's new in 1.0
+Sift organizes files on your Windows PC. Choose the folders it can watch and show it where a few examples belong. When a new download finishes, Sift reads its title locally, suggests a name and moves it if your settings allow. **Uncertain files stay put. You can undo a move.** The desktop interface is in Chinese.
 
-Hover over a colored section of the ring to see its file count, total size, formats and most recent destination. Open a collection or press Ctrl+K to search by old or new name, title, date, source, destination, size or indexed cover color. Chinese search phrases can combine filters and exclusions.
+<a href="https://work.feng-qiao.top/en/works/sift?watch=auto-sort">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screens/56-orbit-inspect.png">
+    <img src="docs/demos/auto-sort.webp" width="100%" alt="Play the desktop recording. Sift renames a downloaded exam paper, files it, then finds it by its old name and undoes the move.">
+  </picture>
+</a>
 
-Recognize document headings in a pausable background queue. Group a company's reports by year, keeping summaries and corrections distinct. Sift can suggest a destination after two consistent manual filings from the same source, project and format. You can forget a suggestion or undo its examples. Media tags, automatic background recognition and a persistent title index have separate controls.
+<p align="center">
+  <a href="https://work.feng-qiao.top/en/works/sift?watch=auto-sort"><strong>▶ Auto filing and undo · 34 sec</strong></a> ·
+  <a href="https://work.feng-qiao.top/en/works/sift?watch=group-review"><strong>▶ Review 20 mixed files · 27 sec</strong></a>
+</p>
 
-Review duplicate candidates without deleting anything. Pause a batch after its current file, inspect the completed subset and undo it. Sidecars, multi-volume archives and likely extraction bursts stay together. After an interruption, Sift checks file identities before updating history and pauses on ambiguous results.
+The previews are excerpts from two silent desktop recordings. Click through for the full video with English chapter links, or save the MP4 files for [automatic filing](https://github.com/zep4yrs/sift/releases/download/v1.0.0/Sift-1.0.0-auto-sort.mp4) and [group review](https://github.com/zep4yrs/sift/releases/download/v1.0.0/Sift-1.0.0-group-review.mp4).
 
-To upgrade from 0.1.1, quit the previous app from the tray. Profiles retain their settings, draft, holds and undo history. New indexing, learning, automatic recognition and media permissions stay off until enabled.
+## Try it with a single PDF
 
-[Search](docs/screens/45-search.png) · [160 collections](docs/screens/50-all-groups.png) · [Duplicate check](docs/screens/48-twins.png) · [Release notes and downloads](https://github.com/zep4yrs/sift/releases/tag/v1.0.0)
+Choose **用样本体验** to open an isolated sample workspace. Then choose **模拟下载 D 卷** to simulate a download. Sift uses real files in the sample workspace and leaves your personal folders alone.
 
-## Try it safely
+| What you see | What happened |
+| --- | --- |
+| `004.pdf` appears in Downloads | Sift waits for the write to finish and checks the title against an approved example. |
+| The ring count goes from 31 to 32 | Sift renames the exam paper to `线性代数期末模拟试卷_D卷.pdf` and files it in the linear algebra folder. |
+| Press <kbd>Ctrl</kbd> + <kbd>K</kbd> and search for `004.pdf` | The record shows both names, the time of the move and the current location. |
+| Confirm undo | Sift checks the file and the old path, then restores `004.pdf` to Downloads. |
 
-The desktop interface is in Chinese. Download the standard Windows installer or extract the portable ZIP. The app requires WebView2. The builds are unsigned. Compare your download against SHA256SUMS.txt in the release.
+Prefer to try it in a browser first? [Run the interactive examples](https://work.feng-qiao.top/en/works/sift#experience) for an annual report, a set of project files and an open-source folder.
 
-1. Choose **用样本体验** to open a separate workspace with real sample files.
-2. Choose **模拟下载 D 卷** to simulate a download. Watch the paper acquire a name and move into its course folder.
-3. Open **整理历史**, search for `004.pdf` and select **撤销此项** to restore its original name and location.
+## What about archives, installers and code?
 
-For personal folders, complete the six setup steps and review the read-only dry run. Only new downloads with a reliable completion signal and matching permissions are eligible for automatic moves. Existing files need confirmation. Sift watches only the top level and leaves unfamiliar folders alone. A folder can only move intact after a separate inspection and approval. Sift refuses to overwrite files. Cross-volume moves are preview-only.
+The second video starts with 20 mixed files. Selecting the travel group puts just 10 documents on the confirmation list. Installers and archives stay in place, even a 7-Zip file whose name means “flight booking.” One batch undo restores all 10 travel documents.
 
-## Local recognition
+<a href="https://work.feng-qiao.top/en/works/sift?watch=group-review">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screens/29-travel.png">
+    <img src="docs/demos/group-review.webp" width="100%" alt="Play the recorded group review, from inspecting installers and archives to filing and restoring 10 travel documents.">
+  </picture>
+</a>
 
-The standard build compares Windows OCR with PP-OCRv6 Tiny and uses a small BGE model for Chinese topic suggestions. Lite uses Windows OCR and lightweight matching. For an optional second reading, open **设置 → 自动整理 → GLM-OCR 标题复核** or use **安装 GLM-OCR** in the details of an eligible image or PDF. Select **下载并安装** to fetch the 1.38 GB CPU pack. Allow about 3 GB of free space during installation. You can choose CNB or GitHub, pause and resume, import an official 1.0.0 or 0.1.1 ZIP, or select an existing Sift-GLM-OCR directory. Sift checks the archive's SHA-256 and verifies 22 runtime files against the embedded BLAKE3 manifest. The model loads on request. Its reading never authorizes a move. [See the installer and source links](docs/screens/58-model-installer.png).
+- **A large backlog.** Hover over a ring segment to see file count, size, formats and the latest destination. Search and page through the list while title recognition runs in the background. Pause whenever you like.
+- **Related material.** A brief, cover image and presentation can belong to the same project. Reports can be grouped by company and year while keeping summaries and revisions distinct.
+- **A few clues.** Combine source, destination, format, size, date and subject in search. Chinese queries can exclude terms such as 「不要答案」 to leave answer keys out. With the local index enabled, search by title or cover color, too.
 
-Content reading is optional. There is no cloud inference or automatic model download. The installer contacts the selected release host and its download network only on request. Source links open in your browser. Settings, filenames and history stay on your machine. Use synthetic examples when reporting a problem.
+[160 collections](docs/screens/50-all-groups.png) · [Search](docs/screens/45-search.png) · [Duplicate check](docs/screens/48-twins.png) · [Learned preferences](docs/screens/54-habits.png)
 
-## Build and license
+## Choose an edition
 
-Install the Rust MSVC toolchain, Visual Studio C++ Build Tools, Windows SDK, Node.js 24, WebView2 and PowerShell 7. Run `npm ci`, then `. .\scripts\windows.ps1` and `npm run desktop`. Run `npm test` for the default and Lite checks. Create the Windows packages with `npm run package:windows` and `npm run package:lite`.
+**Start with Standard** for scans and Chinese documents. Both editions require Windows x64 and WebView2. For the portable edition, extract the whole ZIP and start `Sift.exe`. The builds are unsigned. [Verify your download against the SHA-256 checksums](docs/releases/1.0.0/SHA256SUMS.txt).
 
-Sift's own code is [GPL-3.0-only](LICENSE), without warranty. Third-party components and model weights retain their respective licenses. See [NOTICE](NOTICE.txt), [model details](src-tauri/MODELS.md) and [third-party notices](src-tauri/THIRD-PARTY.txt).
+| 1.0.0 | Installer | Portable | Local recognition |
+| --- | --- | --- | --- |
+| **Standard** | [EXE](https://github.com/zep4yrs/sift/releases/download/v1.0.0/Sift-1.0.0-Windows-x64-setup.exe) | [ZIP](https://github.com/zep4yrs/sift/releases/download/v1.0.0/Sift-1.0.0-Windows-x64-portable.zip) | Compares PP-OCRv6 Tiny with Windows OCR. BGE suggests Chinese topics. |
+| **Lite** | [EXE](https://github.com/zep4yrs/sift/releases/download/v1.0.0/Sift-1.0.0-Lite-Windows-x64-setup.exe) | [ZIP](https://github.com/zep4yrs/sift/releases/download/v1.0.0/Sift-1.0.0-Lite-Windows-x64-portable.zip) | Windows OCR and lightweight matching for files with descriptive names. |
+
+Upgrading from 0.1.1? Quit the old app from the tray first. Both editions share a profile. Settings, drafts, holds and undo history carry over. New recognition and learning permissions start off. [Read the release notes](docs/releases/1.0.0/README.md).
+
+### Get a second reading with GLM-OCR
+
+Select **安装 GLM-OCR** in the details of an image or PDF, or open **设置 → 自动整理 → GLM-OCR 标题复核**. Select **下载并安装** to download, verify, unpack and activate the optional CPU model in either edition.
+
+- Sift tries CNB first and falls back to GitHub. Pick a mirror manually, pause and resume, or import an official 1.0.0 or 0.1.1 ZIP. You can also select an existing `Sift-GLM-OCR` directory.
+- Allow about 3 GB of space for the 1.38 GB download and installation. Sift checks the ZIP's SHA-256 and verifies 22 runtime files against an embedded BLAKE3 manifest.
+- The model loads only when you select **GLM-OCR 复核**. It reads the top of an image or the first page of a PDF. You decide whether to use the title.
+
+[Installer](docs/screens/58-model-installer.png) · [Second reading](docs/screens/22-vision-result.png) · [Upstream source](https://github.com/zai-org/GLM-OCR) · [Models and licenses](src-tauri/MODELS.md) · [Sift inference code](scripts/vision.cpp)
+
+## When can Sift move a file?
+
+For personal folders, complete the six setup steps and review the read-only dry run. Monitoring starts after you approve the settings.
+
+| Situation | What Sift does |
+| --- | --- |
+| A stable new download matches an approved example | Can rename it and move it on the same drive, recording the old path. |
+| Existing files, direct copies, uncertain titles or similarity alone | Waits for review. If you opt in, two consistent manual filings can suggest a destination. Undoing an example removes its influence. |
+| Folders, code and extracted projects | Watches only the top level. Keeps unfamiliar folders intact. Ordinary folders need a separate inspection and approval. Code projects and related resources are protected. |
+| Name collisions, different drives or duplicate candidates | Refuses to overwrite. Cross-drive operations are previews only. Duplicate checks are read-only. |
+| Interrupted batches | Retains completed records. When file identities are ambiguous, pauses for you to check both paths. |
+
+File contents, names, examples and history stay on your PC. Content reading is optional. You can clear the local title index independently. Requesting an add-on download contacts the selected release host and its download network. Source links open in your browser.
+
+## Build and contribute
+
+Sift uses React, TypeScript, Tauri and Rust. Install Rust stable MSVC, Visual Studio C++ Build Tools, the Windows SDK, Node.js 24, WebView2 and PowerShell 7.
+
+```powershell
+npm ci
+. .\scripts\windows.ps1
+npm run desktop
+```
+
+Run `npm test` for frontend and core checks. Tests for 1.0.0 also moved and restored 5,000 temporary files on one drive. The OCR fixtures are a small controlled sample. [Test results and limits](docs/交付验收.md) · [Build and release guide](docs/开发与发布.md) · [User guide](https://work.feng-qiao.top/en/manual/sift)
+
+[Report an issue](https://github.com/zep4yrs/sift/issues) with a sanitized filename, expected group and actual result. Leave out original documents, private paths and databases. For changes to moves or undo, include a disposable-folder test that checks both source and destination.
+
+Sift's own code is [GPL-3.0-only](LICENSE), without warranty. Models, fonts and third-party code retain their respective licenses. See [NOTICE](NOTICE.txt) and [third-party notices](src-tauri/THIRD-PARTY.txt).
