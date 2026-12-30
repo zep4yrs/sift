@@ -98,6 +98,8 @@
 
 ## 开发与验证
 
+下一版计划让拾序记住纠正，把同一批资料里重复的问题合在一起问。[1.1 开发任务与验收标准](docs/development-1.1.md) · [1.2 至 2.0 路线图](docs/roadmap.md)
+
 前端使用 React 和 TypeScript，桌面层使用 Tauri，Rust 负责目录监听、识别、移动和撤销记录。开发环境需要 Windows、Rust MSVC、Visual Studio C++ Build Tools、Windows SDK、Node.js 24 和 PowerShell 7。
 
 ```powershell

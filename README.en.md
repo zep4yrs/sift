@@ -98,6 +98,8 @@ File contents, names, examples and history stay on your PC. Content reading is o
 
 ## Build and contribute
 
+The next release aims to learn from corrections and let you resolve repeated filing questions in one decision. See the [1.1 development and acceptance plan](docs/development-1.1.md) and the [roadmap to 2.0](docs/roadmap.md), both in Chinese.
+
 Sift uses React, TypeScript, Tauri and Rust. Install Rust stable MSVC, Visual Studio C++ Build Tools, the Windows SDK, Node.js 24, WebView2 and PowerShell 7.
 
 ```powershell
