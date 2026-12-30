@@ -1,3 +1,5 @@
+pub mod compare;
+pub mod indexing;
 use crate::{
     archive::{self, Paths, Proposed},
     guard,
@@ -20,6 +22,7 @@ use std::{
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub indexing: indexing::Progress,
     pub config: Config,
     pub draft: Option<Draft>,
     pub places: Vec<Place>,
@@ -86,24 +89,31 @@ pub struct Engine {
     ocr: Vec<String>,
     semantic: crate::semantic::Semantic,
     holds: HashSet<String>,
+    review_only: HashSet<String>,
     cache: HashMap<String, (Stamp, Insight)>,
+    index: indexing::Indexing,
+    preview_ids: Vec<String>,
+    disk_keys: HashSet<String>,
 }
 impl Engine {
     pub fn open(db_path: &Path, lab: Option<PathBuf>) -> Result<Self> {
         let db = Store::open(db_path)?;
-        let mut notices = db.recover()?;
+        let interrupted = db.recover()?;
         let active: Option<Active> = db.get("active")?;
-        if active.is_some()
-            && db
-                .records(false)?
-                .iter()
-                .any(|r| r.entry.status == "conflict")
-        {
-            notices.push("有中断的操作仍需复核，请检查整理历史".into())
+        let mut notices = Vec::new();
+        if active.is_some() && (!interrupted.is_empty() || db.has_conflicts()?) {
+            db.set("paused", &true)?;
+            notices.push(Self::INTERRUPTED.into());
         }
         let paused = db.get::<bool>("paused")?.unwrap_or(false) || !notices.is_empty();
         let places = places(lab.as_deref());
         let holds = db.holds()?;
+        let review_only = db.get("review_only")?.unwrap_or_default();
+        let cache = if active.as_ref().is_some_and(|a| a.config.may_save_titles()) {
+            db.headings()?
+        } else {
+            HashMap::new()
+        };
         let mut app = Self {
             db,
             active,
@@ -128,7 +138,11 @@ impl Engine {
             ocr: reader::languages(),
             semantic: Default::default(),
             holds,
-            cache: HashMap::new(),
+            review_only,
+            index: Default::default(),
+            preview_ids: Vec::new(),
+            disk_keys: cache.keys().cloned().collect(),
+            cache,
         };
         if app.active.is_some() {
             app.rebaseline(true)?;
@@ -171,6 +185,7 @@ impl Engine {
         inbox.sort_by(|a, b| a.name.cmp(&b.name));
         let active = self.active.as_ref();
         Ok(Snapshot {
+            indexing: self.index_progress(),
             config: active
                 .map(|a| a.config.clone())
                 .unwrap_or_else(|| Config::defaults(&self.places)),
@@ -185,10 +200,7 @@ impl Engine {
             semantic_error: self.semantic.error.clone(),
             entries: self
                 .db
-                .records(false)?
-                .into_iter()
-                .map(|r| r.entry)
-                .collect(),
+                .entries(active.is_some_and(|a| a.config.may_save_titles()))?,
             inbox,
             notices: self.notices.clone(),
             protected_dirs: self.protected_dirs,
@@ -211,6 +223,16 @@ impl Engine {
             self.revision += 1
         }
     }
+    const INTERRUPTED: &'static str = "有中断的操作仍需复核，点此核对两端";
+    pub fn recheck(&mut self, id: &str) -> Result<Entry> {
+        let entry = self.db.recheck(id)?;
+        if !self.db.has_conflicts()? {
+            self.notices.retain(|n| n != Self::INTERRUPTED);
+        }
+        self.holds = self.db.holds()?;
+        self.revision += 1;
+        Ok(entry)
+    }
     pub fn clear_notices(&mut self) {
         self.notices.clear();
         self.revision += 1
@@ -227,12 +249,40 @@ impl Engine {
         self.trial = None;
         Ok(())
     }
+    fn pause_after_interruption(&mut self) {
+        // Even a completely full disk must not prevent us from stopping in memory.
+        self.stop.store(true, Ordering::SeqCst);
+        self.paused = true;
+        self.watch = None;
+        if self.index_progress().phase == "running" {
+            let _ = self.index_control("pause", "");
+        }
+        let _ = self.db.set("paused", &true);
+        self.notice(if self.db.has_conflicts().unwrap_or(true) {
+            Self::INTERRUPTED.into()
+        } else {
+            "操作日志写入失败，已暂停。请检查磁盘空间和写入权限".into()
+        });
+    }
+    fn check_log(&self) -> Result<()> {
+        ensure!(
+            !self.db.has_pending()?,
+            "上次操作未写完，请先在整理历史中重新核对"
+        );
+        Ok(())
+    }
     pub fn pause(&mut self, paused: bool) -> Result<()> {
         ensure!(self.active.is_some(), "请先完成设置");
         if self.paused == paused {
             return Ok(());
         }
+        if !paused {
+            self.check_log()?;
+        }
         self.db.set("paused", &paused)?;
+        if paused && self.index_progress().phase == "running" {
+            self.index_control("pause", "")?;
+        }
         self.paused = paused;
         self.stop.store(paused, Ordering::SeqCst);
         self.watch = None;
@@ -269,7 +319,12 @@ impl Engine {
             revision: id(),
             activated: 0,
         };
-        let mut scan = self.list(&a, read_limit.min(12), false)?;
+        // A trial is scoped to its draft permissions. It may not prime
+        // a live session with evidence read under a permission not yet enabled.
+        let active_cache = std::mem::take(&mut self.cache);
+        let trial = self.list(&a, read_limit.min(12), false);
+        self.cache = active_cache;
+        let mut scan = trial?;
         scan.token = id();
         self.trial = Some(Trial {
             token: scan.token.clone(),
@@ -280,6 +335,7 @@ impl Engine {
         Ok(scan)
     }
     pub fn activate(&mut self, c: Config, token: &str, confirmed: &[bool]) -> Result<()> {
+        self.check_log()?;
         let t = self.trial.as_ref().context("请先完成只读试跑")?;
         ensure!(
             confirmed.len() == 6 && confirmed.iter().all(|b| *b),
@@ -320,6 +376,8 @@ impl Engine {
         self.inbox.clear();
         self.incoming.clear();
         self.cache.clear();
+        self.index = Default::default();
+        self.disk_keys.clear();
         self.recent.clear();
         self.preexisting_temp = baseline
             .keys()
@@ -452,32 +510,23 @@ impl Engine {
                 return cached.clone();
             }
         }
-        if read && reader::supported(path) && s.size > 0 {
-            let value = match reader::read(path, s) {
-                Ok(r) => {
-                    let mut info = recognition::analyze(path, Some(&r));
-                    if a.config.mode != Mode::Rules && info.topic.is_empty() && !info.conflict {
-                        if let Some(label) = self.semantic.suggest(&info.title) {
-                            info.topic = label;
-                            info.origin.push_str(" · BGE 中文语义");
-                        }
-                    }
-                    info
-                }
-                Err(e) => {
-                    let mut out = recognition::analyze(path, None);
-                    out.origin = e.to_string();
-                    out
-                }
-            };
-            if self.cache.len() >= 16_384 {
-                self.cache
-                    .retain(|path, (st, _)| self.baseline.get(path) == Some(&st.object));
+        if read && crate::media::supports(path, a.config.media_tags) && s.size > 0 {
+            let value = self.interpret(
+                path,
+                crate::media::read(path, s, a.config.media_tags, &self.cancel),
+            );
+            if !self.cancel.load(Ordering::Acquire) {
+                self.remember_read(
+                    k,
+                    s,
+                    value.clone(),
+                    a.config.may_save_titles()
+                        && self
+                            .active
+                            .as_ref()
+                            .is_some_and(|v| v.revision == a.revision),
+                );
             }
-            if self.cache.len() >= 16_384 {
-                return value;
-            }
-            self.cache.insert(k, (s.clone(), value.clone()));
             return value;
         }
         recognition::analyze(path, None)
@@ -500,6 +549,11 @@ impl Engine {
             item.block(State::Protected, "文件夹默认保留原位，不读取内部文件")
         } else if a.config.blocked(path) || guard::dangerous_file(path) {
             item.block(State::Protected, "工程、系统或配套资源受保护")
+        } else if guard::has_companion(path) {
+            item.block(
+                State::Protected,
+                "找到同名字幕、歌词、照片附件或分卷，整套保留原位",
+            )
         } else if guard::is_temp(n) || s.size == 0 {
             item.block(State::Waiting, "临时文件或空占位项，稍后再看")
         } else if n.starts_with('.') || guard::valid_part(n).is_err() {
@@ -510,19 +564,23 @@ impl Engine {
         if blocked {
             return plan;
         }
+        let isolated = self.review_only.contains(&s.object);
         let mut insight = if a.config.mode == Mode::Rules {
             Insight::default()
-        } else if self.is_held(&s) {
+        } else if isolated || self.is_held(&s) {
             recognition::analyze(path, None)
         } else {
             self.insight(a, path, &s, analysis.read)
         };
-        if let Some(anchor) = analysis.bundle.filter(|_| a.config.mode != Mode::Rules) {
+        if let Some(anchor) = analysis.bundle.filter(|b| {
+            !isolated && a.config.mode != Mode::Rules && !b.is_empty() && insight.bundle.is_empty()
+        }) {
             insight.bundle.clone_from(anchor)
         }
         if a.config.mode != Mode::Rules
             && a.config.read_content
             && !insight.title.is_empty()
+            && insight.media_folder.is_empty()
             && !insight.conflict
             && insight.bundle.is_empty()
             && !self.is_held(&s)
@@ -531,11 +589,35 @@ impl Engine {
             insight.related = self.semantic.related(&insight.title, &possible);
         }
         if let Err(e) = plan.propose(a, &self.db, paths, insight) {
+            if e.is::<archive::UnboundDirectory>()
+                && !plan.item.insight.bundle.is_empty()
+                && !plan.item.insight.uncertain
+                && !self.is_held(&s)
+            {
+                if let Some(folder) = plan.item.to.as_ref().and_then(|p| p.parent()) {
+                    if let Ok(stamp) = guard::regular(folder) {
+                        if stamp.directory {
+                            plan.item.existing = true;
+                            plan.item.existing_object = stamp.object;
+                        }
+                    }
+                }
+            }
             plan.item.block(State::Conflict, e.to_string());
         }
         if plan.item.insight.uncertain && plan.item.state != State::Conflict {
             plan.item
                 .block(State::Review, "标题未通过双重核对，确认后才能整理");
+        }
+        if isolated {
+            plan.item.insight.conflict = true;
+            plan.item.group.clear();
+            plan.item.existing = false;
+            plan.item.automatic = false;
+            if plan.item.state != State::Conflict {
+                plan.item
+                    .block(State::Review, "疑似解压或配套文件，已保留原位。请逐份核对");
+            }
         }
         if self.is_held(&s) && plan.item.state != State::Conflict {
             plan.item
@@ -543,10 +625,65 @@ impl Engine {
         }
         plan
     }
+    /// Pre-read only the requested page. Both the planner and the group index
+    /// then see identical, stamp-checked evidence, including previous pages.
+    fn index_batch<'a>(
+        &mut self,
+        a: &Active,
+        files: impl Iterator<Item = (&'a Path, &'a Stamp)>,
+        limit: usize,
+    ) -> Result<(HashMap<String, String>, usize)> {
+        if a.config.mode == Mode::Rules {
+            return Ok((HashMap::new(), 0));
+        }
+        let files: Vec<_> = files
+            .filter(|(p, st)| {
+                !st.directory
+                    && st.size > 0
+                    && !self.is_held(st)
+                    && !self.review_only.contains(&st.object)
+                    && !a.config.blocked(p)
+                    && !self.incoming.contains_key(&key(p))
+                    && !guard::dangerous_file(p)
+                    && !guard::has_companion(p)
+                    && !guard::is_temp(&label(p))
+                    && guard::valid_part(&label(p)).is_ok()
+            })
+            .collect();
+        let mut reads = 0;
+        if a.config.read_content && limit > 0 {
+            for &(p, st) in &files {
+                if self.cancel.load(Ordering::Acquire) {
+                    bail!("已取消识别，文件保持原位")
+                }
+                if !crate::media::supports(p, a.config.media_tags)
+                    || self.cache.get(&key(p)).is_some_and(|(s, _)| s == st)
+                {
+                    continue;
+                }
+                self.insight(a, p, st, true);
+                reads += 1;
+                if reads >= limit {
+                    break;
+                }
+            }
+        }
+        let groups = recognition::with_titles(files.into_iter().map(|(p, st)| {
+            let info = self
+                .cache
+                .get(&key(p))
+                .filter(|(s, _)| a.config.read_content && st == s)
+                .map(|(_, i)| i);
+            (p, info)
+        }));
+        Ok((groups, reads))
+    }
     fn list(&mut self, a: &Active, read_limit: usize, retain: bool) -> Result<Scan> {
         let mut scan = Scan {
             items: vec![],
             total: 0,
+            remaining: 0,
+            indexed: 0,
             folders: 0,
             ignored: 0,
             warnings: vec![],
@@ -561,7 +698,7 @@ impl Engine {
                 .filter_map(|r| r.ok())
                 .map(|e| e.path())
                 .collect();
-            files.sort_by_key(|p| {
+            files.sort_by_cached_key(|p| {
                 (
                     !recognition::generic_name(p),
                     !recognition::opaque_name(p),
@@ -586,39 +723,49 @@ impl Engine {
                 todo.push((p, s, parents.clone()));
             }
         }
-        let bundles = recognition::bundles(
-            todo.iter()
-                .filter(|(p, s, _)| {
-                    !s.directory && s.size > 0 && !a.config.blocked(p) && !self.is_held(s)
-                })
-                .map(|(p, _, _)| p.as_path()),
-        );
-        if !retain && read_limit == 0 {
-            self.cache.clear();
+        let mut names_only;
+        let a = if !retain && read_limit == 0 {
+            names_only = a.clone();
+            names_only.config.read_content = false;
+            &names_only
+        } else {
+            a
+        };
+        if retain {
+            let current: HashMap<_, _> = todo.iter().map(|(p, s, _)| (key(p), s)).collect();
+            let mut stale = Vec::new();
+            self.cache.retain(|k, (st, _)| {
+                let keep = current.get(k).is_some_and(|s| *s == st)
+                    && !self.holds.contains(&st.object)
+                    && !self.review_only.contains(&st.object);
+                if !keep && self.disk_keys.contains(k) {
+                    stale.push(k.clone());
+                }
+                keep
+            });
+            for k in stale {
+                self.db.forget_heading(&k)?;
+                self.disk_keys.remove(&k);
+            }
         }
-        let mut reads = 0;
+        let (bundles, reads) =
+            self.index_batch(a, todo.iter().map(|(p, s, _)| (p.as_path(), s)), read_limit)?;
         let mut seen = HashMap::<String, usize>::new();
         if retain {
             let active: HashSet<_> = self.inbox.values().cloned().collect();
             self.plans.retain(|id, _| active.contains(id));
         }
+        let mut queue = Vec::new();
         for (p, s, parents) in todo {
+            if retain && self.index_candidate(a, &p, &s) {
+                if self.cache.get(&key(&p)).is_some_and(|(st, _)| st == &s) {
+                    scan.indexed += 1;
+                } else {
+                    queue.push((p.clone(), s.clone()));
+                }
+            }
             if self.cancel.load(Ordering::Acquire) {
                 bail!("已取消预演，文件保持原位")
-            }
-            let read = reads < read_limit
-                && !self.is_held(&s)
-                && !self.incoming.contains_key(&key(&p))
-                && a.config.read_content
-                && a.config.mode != Mode::Rules
-                && !s.directory
-                && reader::supported(&p)
-                && !guard::dangerous_file(&p)
-                && !guard::is_temp(&label(&p))
-                && !a.config.blocked(&p)
-                && s.size > 0;
-            if read && !self.cache.get(&key(&p)).is_some_and(|(st, _)| st == &s) {
-                reads += 1;
             }
             let mut plan = self.prepare(
                 a,
@@ -627,7 +774,7 @@ impl Engine {
                 &parents,
                 &mut paths,
                 Analysis {
-                    read,
+                    read: false,
                     bundle: bundles.get(&key(&p)),
                 },
             );
@@ -675,6 +822,11 @@ impl Engine {
             ));
         }
         if retain {
+            scan.remaining = queue.len();
+            scan.token = id();
+            self.preview_ids = scan.items.iter().map(|i| i.id.clone()).collect();
+            self.index.preview = scan.token.clone();
+            self.index.candidates = queue;
             self.old_files = scan
                 .items
                 .iter()
@@ -703,7 +855,7 @@ impl Engine {
                     .map(|v| (v.item.from.clone(), v.stamp.clone()))
             })
             .collect();
-        files.sort_by_key(|(p, _)| {
+        files.sort_by_cached_key(|(p, _)| {
             (
                 !recognition::generic_name(p),
                 !recognition::opaque_name(p),
@@ -725,23 +877,19 @@ impl Engine {
                 todo.push((p, st));
             }
         }
-        let groups = recognition::bundles(todo.iter().map(|(p, _)| p.as_path()));
+        let (groups, _) = self.index_batch(
+            &a,
+            todo.iter().map(|(p, s)| (p.as_path(), *s)),
+            limit.min(64),
+        )?;
         let mut paths = Paths::default();
-        let mut reads = 0;
         let mut revised: Vec<Plan> = Vec::new();
         let mut targets = HashMap::<String, usize>::new();
         for (p, st) in todo {
             if self.cancel.load(Ordering::Acquire) {
                 bail!("已取消识别，文件保持原位")
             }
-            let read = reads < limit.min(64)
-                && a.config.read_content
-                && a.config.mode != Mode::Rules
-                && reader::supported(p);
             let k = key(p);
-            if read && !self.cache.get(&k).is_some_and(|(s, _)| s == st) {
-                reads += 1;
-            }
             let mut v = self.prepare(
                 &a,
                 p,
@@ -749,7 +897,7 @@ impl Engine {
                 &parents[p.parent().unwrap()],
                 &mut paths,
                 Analysis {
-                    read,
+                    read: false,
                     bundle: groups.get(&k),
                 },
             );
@@ -832,22 +980,37 @@ impl Engine {
         Ok(item)
     }
     pub fn keep(&mut self, ids: &[String], hold: bool) -> Result<()> {
+        ensure!(!ids.is_empty() && ids.len() <= 10_000, "请重新选择文件");
+        let mut files = Vec::with_capacity(ids.len());
         for id in ids {
             let p = self.plans.get(id).context("记录已过期，请刷新")?;
             ensure!(
                 !p.stamp.directory && p.item.state != State::Protected,
                 "系统保护项不能解锁"
             );
-            if hold {
-                self.db.hold(&p.stamp.object, "用户选择保留")?;
-                self.holds.insert(p.stamp.object.clone());
-            } else {
-                self.db.unhold(&p.stamp.object)?;
-                self.holds.remove(&p.stamp.object);
-            }
-            self.inbox.remove(&key(&p.item.from));
-            self.incoming.remove(&key(&p.item.from));
+            ensure!(
+                p.expires > now() && guard::regular(&p.item.from).is_ok_and(|s| s == p.stamp),
+                "文件已经变化，请刷新后再试"
+            );
+            files.push((p.stamp.object.clone(), key(&p.item.from)));
         }
+        self.db.set_holds(&files, hold)?;
+        let mut modified = HashSet::new();
+        for (object, k) in files {
+            if hold {
+                self.cache.remove(&k);
+                self.disk_keys.remove(&k);
+                self.holds.insert(object.clone());
+            } else {
+                self.holds.remove(&object);
+            }
+            self.inbox.remove(&k);
+            self.incoming.remove(&k);
+            modified.insert(object);
+        }
+        // Discard every preview of the same file, including customized copies.
+        self.plans
+            .retain(|_, p| !modified.contains(&p.stamp.object));
         self.save_inbox()?;
         self.revision += 1;
         Ok(())
@@ -860,6 +1023,9 @@ impl Engine {
         self.holds.insert(p.stamp.object.clone());
         self.plans.remove(&p.item.id);
         self.cache.remove(&path);
+        if self.disk_keys.remove(&path) && self.db.forget_heading(&path).is_err() {
+            self.notice("已归档，旧标题索引待清理".into());
+        }
         if p.item.directory {
             self.protected_dirs = self.protected_dirs.saturating_sub(1)
         } else {
@@ -868,11 +1034,21 @@ impl Engine {
         self.revision += 1;
     }
     pub fn commit(&mut self, ids: &[String], folder_confirmed: bool) -> Result<Report> {
+        self.commit_with_progress(ids, folder_confirmed, |_| {})
+    }
+    pub fn commit_with_progress(
+        &mut self,
+        ids: &[String],
+        folder_confirmed: bool,
+        mut emit: impl FnMut(BatchProgress),
+    ) -> Result<Report> {
+        self.cancel.store(false, Ordering::Release);
         let a = self.active.clone().context("请先完成设置")?;
         ensure!(
             !ids.is_empty() && ids.len() <= 10000,
             "每次请确认 1 至 10000 项"
         );
+        self.check_log()?;
         let mut report = Report {
             batch: id(),
             ..Default::default()
@@ -886,8 +1062,21 @@ impl Engine {
             plans.iter().all(|p| !p.item.directory) || (ids.len() == 1 && folder_confirmed),
             "目录必须单独确认"
         );
-        for p in plans {
+        let mut checks = guard::BatchChecks::for_count(plans.len());
+        for (processed, p) in plans.into_iter().enumerate() {
+            emit(BatchProgress {
+                processed,
+                total: ids.len(),
+                done: report.done,
+            });
+            if self.cancel.load(Ordering::Acquire) {
+                report.stopped = ids.len() - processed;
+                break;
+            }
             if !seen.insert(p.stamp.object.clone()) {
+                report
+                    .issues
+                    .push(format!("{} · 重复的预览项，已跳过", p.item.name));
                 continue;
             }
             if self.incoming.contains_key(&key(&p.item.from)) {
@@ -896,32 +1085,73 @@ impl Engine {
                     .push(format!("{} · 文件刚刚发生变化，请稍后刷新", p.item.name));
                 continue;
             }
-            match archive::apply(&self.db, &p, &a, &report.batch, false) {
+            match archive::apply(&self.db, &p, &a, &report.batch, false, &mut checks) {
                 Ok(_) => {
                     report.done += 1;
                     self.mark_applied(&p);
                 }
                 Err(e) => {
                     report.issues.push(format!("{} · {}", p.item.name, e));
+                    if e.is::<archive::Interrupted>() || e.is::<rusqlite::Error>() {
+                        self.pause_after_interruption();
+                        report.stopped = ids.len() - processed - 1;
+                        break;
+                    }
                 }
             }
         }
         self.save_baseline()?;
         self.save_inbox()?;
         self.revision += 1;
+        if report.stopped == 0 {
+            emit(BatchProgress {
+                processed: ids.len(),
+                total: ids.len(),
+                done: report.done,
+            });
+        }
         Ok(report)
     }
     pub fn undo(&mut self, ids: &[String]) -> Result<Report> {
-        let a = self.active.as_ref().context("配置暂不可用")?;
+        self.undo_with_progress(ids, |_| {})
+    }
+    pub fn undo_with_progress(
+        &mut self,
+        ids: &[String],
+        mut emit: impl FnMut(BatchProgress),
+    ) -> Result<Report> {
+        self.cancel.store(false, Ordering::Release);
+        self.check_log()?;
+        let a = self.active.clone().context("配置暂不可用")?;
         let mut report = Report::default();
         let mut batches = HashSet::new();
-        for i in ids {
-            let rec = self.db.record(i)?;
-            match archive::undo(&self.db, a, i) {
+        let mut checks = guard::BatchChecks::for_count(ids.len());
+        for (processed, i) in ids.iter().enumerate() {
+            emit(BatchProgress {
+                processed,
+                total: ids.len(),
+                done: report.done,
+            });
+            if self.cancel.load(Ordering::Acquire) {
+                report.stopped = ids.len() - processed;
+                break;
+            }
+            let rec = match self.db.record(i) {
+                Ok(r) => r,
+                Err(e) => {
+                    report.issues.push(format!(
+                        "第 {} 项 · 未能重新核对撤销记录 · {e}",
+                        processed + 1
+                    ));
+                    continue;
+                }
+            };
+            let object = rec.stamp.object.clone();
+            let name = label(&rec.entry.source);
+            match archive::undo(&self.db, &a, rec, &mut checks) {
                 Ok(e) => {
-                    self.baseline
-                        .insert(key(&e.source), rec.stamp.object.clone());
-                    self.holds.insert(rec.stamp.object.clone());
+                    self.baseline.insert(key(&e.source), object.clone());
+                    self.holds.insert(object);
                     if e.directory {
                         self.protected_dirs += 1
                     } else {
@@ -931,12 +1161,16 @@ impl Engine {
                     batches.insert(e.batch);
                 }
                 Err(e) => {
-                    report
-                        .issues
-                        .push(format!("{} · {}", label(&rec.entry.source), e));
+                    report.issues.push(format!("{name} · {e}"));
+                    if e.is::<archive::Interrupted>() || e.is::<rusqlite::Error>() {
+                        self.pause_after_interruption();
+                        report.stopped = ids.len() - processed - 1;
+                        break;
+                    }
                 }
             }
         }
+        drop(checks);
         for b in batches {
             if let Err(e) = archive::tidy_empty(&self.db, &b) {
                 report.issues.push(format!("空目录保持原位 · {e}"));
@@ -944,6 +1178,13 @@ impl Engine {
         }
         self.save_baseline()?;
         self.revision += 1;
+        if report.stopped == 0 {
+            emit(BatchProgress {
+                processed: ids.len(),
+                total: ids.len(),
+                done: report.done,
+            });
+        }
         Ok(report)
     }
 }
@@ -1082,8 +1323,11 @@ impl Engine {
             return Ok(false);
         }
         let a = self.active.clone().unwrap();
+        // Cancelling a previous foreground preview must not cancel the next download's reader.
+        self.cancel.store(false, Ordering::Release);
         let events = self.watch.as_mut().map(Watch::events).unwrap_or_default();
         let changed = !events.is_empty();
+        let previous_risks = self.review_only.len();
         if changed {
             for root in &a.config.sources {
                 guard::verify_root(&a, root)?;
@@ -1106,6 +1350,19 @@ impl Engine {
                     self.pause(true)?;
                     return Ok(true);
                 }
+            }
+        }
+        if changed {
+            // Keep extraction warnings across inbox refreshes and application restarts.
+            // Object identity includes the volume, file index and creation time.
+            self.review_only.extend(
+                self.incoming
+                    .values()
+                    .filter(|v| v.risky)
+                    .map(|v| v.stamp.object.clone()),
+            );
+            if self.review_only.len() != previous_risks {
+                self.db.set("review_only", &self.review_only)?;
             }
         }
         if at - self.last_refresh > 90_000 {
@@ -1167,7 +1424,7 @@ impl Engine {
                 let needs_reader = !v.risky
                     && a.config.mode != Mode::Rules
                     && a.config.read_content
-                    && reader::supported(&v.path);
+                    && crate::media::supports(&v.path, a.config.media_tags);
                 if needs_reader && heavy >= 2 {
                     continue;
                 }
@@ -1184,7 +1441,12 @@ impl Engine {
         let bundles = if ready.is_empty() {
             HashMap::new()
         } else {
-            recognition::bundles(self.incoming.values().map(|v| v.path.as_path()))
+            recognition::bundles(
+                self.incoming
+                    .values()
+                    .filter(|v| !v.risky && !self.review_only.contains(&v.stamp.object))
+                    .map(|v| v.path.as_path()),
+            )
         };
         let mut pending_paths = Paths::default();
         let mut parent_cache = HashMap::new();
@@ -1226,6 +1488,9 @@ impl Engine {
                 } else {
                     "未观察到完整的下载收尾过程，等待确认"
                 };
+                if v.risky {
+                    plan.item.insight.conflict = true;
+                }
                 if plan.item.state != State::Conflict {
                     let reason = if v.risky || plan.item.insight.uncertain {
                         why.to_string()
@@ -1253,10 +1518,21 @@ impl Engine {
                     .block(State::Review, "周围出现工程文件，整批保留原位");
             }
             if plan.item.automatic {
-                match archive::apply(&self.db, &plan, &a, &id(), true) {
+                match archive::apply(
+                    &self.db,
+                    &plan,
+                    &a,
+                    &id(),
+                    true,
+                    &mut guard::BatchChecks::default(),
+                ) {
                     Ok(_) => {
                         self.mark_applied(&plan);
                         continue;
+                    }
+                    Err(e) if e.is::<archive::Interrupted>() || e.is::<rusqlite::Error>() => {
+                        self.pause_after_interruption();
+                        break;
                     }
                     Err(e) => plan.item.block(State::Conflict, e.to_string()),
                 }
@@ -1331,12 +1607,14 @@ impl Engine {
                     State::Protected | State::Waiting | State::Held
                 )
                 && !guard::dangerous_file(p)
+                && !guard::has_companion(p)
                 && !a.config.blocked(p),
             "此文件受保护，无法识别"
         );
         ensure!(
             old.revision == a.revision
                 && !self.incoming.contains_key(&key(p))
+                && !self.review_only.contains(&old.stamp.object)
                 && !self.is_held(&old.stamp),
             "文件状态已改变，请刷新"
         );

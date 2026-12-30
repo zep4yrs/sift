@@ -6,9 +6,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.9,
-      "cpu_s": 0.906,
-      "peak_process_mib": 157.2
+      "wall_s": 0.943,
+      "cpu_s": 1.0,
+      "peak_process_mib": 157.1
     },
     {
       "expected": "秋季项目评审会议纪要",
@@ -16,9 +16,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.921,
-      "cpu_s": 0.906,
-      "peak_process_mib": 156.2
+      "wall_s": 0.879,
+      "cpu_s": 0.922,
+      "peak_process_mib": 157.0
     },
     {
       "expected": "上海出差交通费报销单",
@@ -26,9 +26,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.909,
-      "cpu_s": 0.891,
-      "peak_process_mib": 157.2
+      "wall_s": 0.901,
+      "cpu_s": 0.938,
+      "peak_process_mib": 156.2
     },
     {
       "expected": "高等数学期末模拟试卷 B 卷",
@@ -36,9 +36,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.919,
-      "cpu_s": 0.969,
-      "peak_process_mib": 157.0
+      "wall_s": 0.874,
+      "cpu_s": 0.906,
+      "peak_process_mib": 157.1
     },
     {
       "expected": "第三届大学生数学建模竞赛报名表",
@@ -46,9 +46,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.919,
-      "cpu_s": 0.938,
-      "peak_process_mib": 157.1
+      "wall_s": 0.883,
+      "cpu_s": 0.906,
+      "peak_process_mib": 157.0
     },
     {
       "expected": "城际列车乘车信息表",
@@ -56,9 +56,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.887,
-      "cpu_s": 0.922,
-      "peak_process_mib": 156.2
+      "wall_s": 0.884,
+      "cpu_s": 0.891,
+      "peak_process_mib": 157.1
     },
     {
       "expected": "应届毕业生个人求职履历",
@@ -66,9 +66,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.965,
-      "cpu_s": 0.984,
-      "peak_process_mib": 157.3
+      "wall_s": 0.868,
+      "cpu_s": 0.891,
+      "peak_process_mib": 156.2
     },
     {
       "expected": "北辰计划产品需求说明书",
@@ -76,8 +76,8 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 1.022,
-      "cpu_s": 0.969,
+      "wall_s": 0.881,
+      "cpu_s": 0.922,
       "peak_process_mib": 157.2
     },
     {
@@ -86,9 +86,9 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.911,
-      "cpu_s": 0.938,
-      "peak_process_mib": 157.2
+      "wall_s": 0.874,
+      "cpu_s": 0.844,
+      "peak_process_mib": 157.0
     },
     {
       "expected": "样本房屋租赁协议",
@@ -96,7 +96,7 @@
       "ok": true,
       "agreement": true,
       "source": "图片 · PP-OCRv6 与 Windows 识别一致",
-      "wall_s": 0.959,
+      "wall_s": 0.881,
       "cpu_s": 0.938,
       "peak_process_mib": 157.0
     }
@@ -104,30 +104,30 @@
   "exact_count": 10,
   "confirmed": 10,
   "wrong_agreement": 0,
-  "median_s": 0.919,
-  "peak_mib": 157.3,
-  "median_cpu_s": 0.938,
-  "version": "0.1.1",
-  "exe_sha256": "8a0b6c2a90e6634e8eaad2933e5e1a66c159ed336130e69e20168874e3840377",
+  "median_s": 0.881,
+  "peak_mib": 157.2,
+  "median_cpu_s": 0.914,
+  "version": "1.0.0",
+  "exe_sha256": "497fa2751d7db127c47fab9b1569d12bcdc5e7d9ad0b13f88b96a8172924fccc",
   "pdf_default": {
-    "wall_s": 1.627,
-    "cpu_s": 1.562,
-    "peak_process_mib": 183.7
+    "wall_s": 1.658,
+    "cpu_s": 1.672,
+    "peak_process_mib": 184.4
   },
   "pdf_lite": {
-    "wall_s": 1.002,
-    "cpu_s": 0.859,
-    "peak_process_mib": 95.2
+    "wall_s": 1.018,
+    "cpu_s": 0.969,
+    "peak_process_mib": 89.0
   },
   "frame": {
-    "wall_s": 0.727,
-    "cpu_s": 0.641,
-    "peak_process_mib": 63.1
+    "wall_s": 0.756,
+    "cpu_s": 0.703,
+    "peak_process_mib": 63.3
   },
   "glm": {
-    "wall_s": 7.539,
-    "cpu_s": 23.359,
-    "peak_process_mib": 1248.6,
+    "wall_s": 8.588,
+    "cpu_s": 26.906,
+    "peak_process_mib": 1249.8,
     "text": "线性代数期末模拟试卷 D 卷"
   }
 }

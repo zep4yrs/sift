@@ -1,0 +1,7 @@
+7eca930ccd92fd72c511b4873839b423480a394b022260b5113caf7cea538c27  Sift-1.0.0-Windows-x64-portable.zip
+6c2142790e438df0682e0104e0847c6d4886fd0091e80bc2a8d3e1d5bd7e776f  Sift-1.0.0-Windows-x64-setup.exe
+e44748eb6bd82387b4acd247b7419a593ac2bbbfea72ae018c098d047b5ba79a  Sift-1.0.0-Lite-Windows-x64-portable.zip
+57740bed0939d91bdf43d4a85778acce5954ac0e5d4e3b8df8477901fc9878cd  Sift-1.0.0-Lite-Windows-x64-setup.exe
+efad0b5b0bb0af187aeb9515aeddbe7dd9b2271f22f4fa2f34484fc20fbaa537  Sift-1.0.0-auto-sort.mp4
+981f7c76ceb012ba7f745039576877be67e6a8899160a36d3870a829eea68a20  Sift-1.0.0-group-review.mp4
+0aa273e99b63baf21cf92b5ad352344e16551e3ba64772577250e3a2672b5750  Sift-GLM-OCR-1.0.0-Q8-CPU.zip

@@ -33,7 +33,7 @@ def open_test(root, chrome):
             time.sleep(.08)
         if not pages:raise RuntimeError("No matching desktop page after connection")
         page=pages[0]
-        page.on('pageerror',lambda e:print('PAGE ERROR',e,flush=True))
+        page.on('pageerror',lambda e:print('PAGE ERROR',e.stack,flush=True))
         page.on('console',lambda m:print(m.type,m.text[:400],flush=True) if m.type=='error' else None)
         page.set_default_timeout(13000)
         page.wait_for_load_state("networkidle")
@@ -80,7 +80,10 @@ def run(case):
                     if step<6:click(target)
                 print("PASS compact",flush=True)
                 return
+            errors=[]
+            p.on('pageerror',lambda e:errors.append(e.stack))
             exercise(p,root,click,button,case)
+            assert not errors,errors
         except Exception:
             capture(p,"failure")
             print(p.locator("body").inner_text()[:1450])
@@ -112,6 +115,231 @@ def setup_mixed(p,root,click):
     return user,source,trips,packages,other
 
 def exercise(p,root,click,button,case):
+    if case=="media":
+        from PIL import Image
+        user=root/"模拟用户";source=user/"下载"
+        def mp3(title):
+            body=b""
+            for tag,name in [(b"TIT2",title),(b"TPE1","青木乐团"),(b"TALB","北岸来信")]:
+                text=b"\x03"+name.encode()
+                body+=tag+len(text).to_bytes(4,"big")+bytes(2)+text
+            assert len(body)<128
+            return b"ID3\x03"+bytes(5)+bytes([len(body)])+body
+        music=[("001.mp3","海上日落"),("002.mp3","雨后散步")]
+        for name,title in music:(source/name).write_bytes(mp3(title))
+        cover=Image.new("RGB",(120,100),"#527acd")
+        exif=Image.Exif();exif[0x8769]={0x9003:"2025:10:08 09:33:11"}
+        cover.save(source/"IMG_2491.jpg",exif=exif)
+        protected=["春季纪录片.mp4","春季纪录片.zh-CN.srt","分卷.7z.003","分卷.7z.004","旅行相册.jpg","旅行相册.xmp"]
+        for name in protected:(source/name).write_bytes(b"preserved")
+        click("开始设置")
+        for _ in range(3):click("下一步")
+        p.get_by_role("switch",name="本机内容识别").click()
+        p.get_by_role("switch",name="按标题建议命名").click()
+        p.get_by_role("switch",name="识别音乐标签与拍摄时间").click()
+        click("下一步");click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        click("存量预览");click("识别下一批标题")
+        expect(p.locator(".file-line").filter(has_text="IMG_2491")).to_contain_text("2025-10-08_09-33-11.jpg", timeout=25000)
+        expect(p.locator(".file-line .state.protected")).to_have_count(6)
+        click("选择全部可归档文件")
+        expect(button("确认归档 3 项")).to_be_enabled()
+        capture(p,"55-media")
+        click("确认归档 3 项");click("确认移动")
+        expect(button("存量预览")).to_be_visible(timeout=15000)
+        for name,title in music:
+            assert (user/"音乐"/"专辑"/"青木乐团"/"北岸来信"/f"青木乐团 - {title}.mp3").read_bytes()==mp3(title)
+        assert (user/"图片"/"拍摄照片"/"2025"/"10"/"2025-10-08_09-33-11.jpg").is_file()
+        click("撤销上次归档");click("确认撤销")
+        expect(p.locator(".toast")).to_contain_text("已恢复 3 项",timeout=15000)
+        assert all((source/name).read_bytes()==b"preserved" for name in protected)
+        print("PASS media",flush=True)
+        return
+    if case=="habits":
+        user=root/"模拟用户";source=user/"下载"
+        for k in range(32):
+            (source/f"{k:04}.md").write_text(f"# 北辰计划_交付说明第{k:02}版",encoding="utf-8")
+        click("开始设置")
+        for _ in range(3):click("下一步")
+        p.get_by_role("switch",name="本机内容识别").click()
+        p.get_by_role("switch",name="按标题建议命名").click()
+        p.get_by_role("switch",name="打开预览时自动识别").click()
+        click("下一步");click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        click("存量预览")
+        expect(button("更新预览")).to_be_visible(timeout=30000)
+        click("更新预览")
+        p.locator(".group-strip button").filter(has_text="北辰计划").first.click()
+        click("确认归档 32 项");click("确认移动")
+        expect(button("存量预览")).to_be_visible(timeout=30000)
+        click("设置");click("查看习惯")
+        expect(p.locator("dialog")).to_contain_text("北辰计划")
+        expect(p.locator("dialog")).to_contain_text("32 份")
+        capture(p,"54-habits")
+        click("忘记这条");click("确认忘记")
+        expect(p.locator("dialog")).to_contain_text("还没有可参考的习惯")
+        click("关闭对话框")
+        click("整理历史");expect(p.locator(".file-line")).to_have_count(32)
+        p.locator(".brand").click()
+        click("撤销上次归档");click("确认撤销")
+        expect(p.locator(".toast")).to_contain_text("已恢复 32 项",timeout=30000)
+        assert len(list(source.glob("*.md")))==32
+        print("PASS habits",flush=True)
+        return
+    if case=="many":
+        session=p.context.new_cdp_session(p)
+        session.send("Emulation.setDeviceMetricsOverride",{"width":900,"height":630,"deviceScaleFactor":1,"mobile":False})
+        user=root/"模拟用户"
+        source=user/"下载"
+        count=160
+        names=[f"春风{i:03}计划_{suffix}.txt" for i in range(count) for suffix in ["预算","总结","草稿"]]
+        for name in names: (source/name).write_text(name,encoding="utf-8")
+        (source/"编程"/".git").mkdir(parents=True)
+        (source/"编程"/"keep.txt").write_text("keep",encoding="utf-8")
+        click("开始设置")
+        for _ in range(4):click("下一步")
+        expect(p.locator(".discovered-set").first).to_be_visible(timeout=20000)
+        p.get_by_placeholder("搜组名或样本名").fill("春风143")
+        expect(p.locator(".discovered-set")).to_have_count(1)
+        click("确认样例");click("开始只读试跑")
+        p.get_by_placeholder("搜索试跑清单").fill("春风128")
+        expect(p.locator(".trial-row")).to_have_count(3)
+        p.get_by_placeholder("搜索试跑清单").fill("")
+        click("下一页试跑")
+        expect(p.get_by_text("2 / 21",exact=True)).to_be_visible()
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        click("存量预览")
+        click("查看全部 160 组")
+        expect(p.locator(".dossier-browser button.dossier")).to_have_count(24)
+        capture(p,"50-all-groups")
+        p.locator("dialog input").fill("春风133")
+        expect(p.locator(".dossier-browser button.dossier")).to_have_count(1)
+        p.locator(".dossier-browser button.dossier").first.click()
+        expect(p.locator(".file-line.ticked")).to_have_count(3)
+        click("确认归档 3 项")
+        assert all("春风133" in t for t in p.locator(".summary-list strong").all_text_contents())
+        click("取消")
+        click("取消分组筛选")
+        click("选择全部可归档文件")
+        click("确认归档 480 项")
+        expect(p.locator(".summary-list>div")).to_have_count(30)
+        capture(p,"51-confirm-scale")
+        p.locator("dialog input[type=search]").fill("春风093")
+        expect(p.locator(".summary-list>div")).to_have_count(3)
+        expect(button("确认移动")).to_be_disabled()
+        p.locator("dialog input[type=search]").fill("")
+        click("确认移动")
+        expect(p.locator(".batch-progress")).to_be_visible()
+        capture(p,"52-live-batch",220)
+        click("处理完当前文件后停止")
+        expect(p.locator("dialog")).to_contain_text("尚未处理",timeout=40000)
+        capture(p,"53-stop-batch")
+        click("知道了")
+        moved=[f for f in (user/"文档").rglob("*.txt")]
+        assert 0<len(moved)<len(names),len(moved)
+        assert len(moved)+len(list(source.glob("*.txt")))==len(names)
+        click("返回圆环")
+        click("撤销上次归档")
+        click("确认撤销")
+        expect(p.locator(".toast")).to_contain_text(f"已恢复 {len(moved)} 项",timeout=30000)
+        assert all((source/name).read_text(encoding="utf-8")==name for name in names)
+        assert (source/"编程"/"keep.txt").read_text(encoding="utf-8")=="keep"
+        print("PASS many",len(moved),"safely stopped and restored",flush=True)
+        return
+    if case=="twins":
+        user=root/"模拟用户"
+        source=user/"下载"
+        target=user/"文档"/"北辰计划"
+        target.mkdir()
+        documents=["北辰计划_清单.pdf","预算_北辰计划.docx","北辰计划_现场.png"]
+        same=["carryover.zip","carryover(1).zip"]
+        other=["carryover(2).zip","BetterGI.OnlineInst.r223.exe"]
+        for i,name in enumerate(documents):(source/name).write_bytes(("dossier:"+name).encode())
+        for name in same:(source/name).write_bytes(b"exact-match")
+        (source/other[0]).write_bytes(b"not-a-match")
+        (source/other[1]).write_bytes(b"exact-match")
+        click("开始设置")
+        for _ in range(3):click("下一步")
+        p.get_by_role("switch",name="本机内容识别").click()
+        click("下一步");click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        click("存量预览")
+        click("核对重复文件")
+        click("开始只读比对")
+        expect(p.locator("dialog .duplicate-block")).to_have_count(1)
+        assert set(p.locator("dialog .duplicate-file strong").all_text_contents())==set(same)
+        capture(p,"48-twins")
+        click("关闭对话框")
+        assert set(f.name for f in source.iterdir())==set(documents+same+other)
+        click("核对已有目录")
+        expect(p.locator("dialog")).to_contain_text("北辰计划")
+        capture(p,"49-existing")
+        click("检查这 3 份的去向")
+        expect(p.locator("dialog .summary-list strong")).to_have_count(3)
+        assert not list(target.iterdir())
+        click("确认移动")
+        expect(p.locator(".toast")).to_contain_text("已归档 3 项",timeout=20000)
+        assert set(f.name for f in target.iterdir())==set(documents)
+        click("撤销上次归档");click("确认撤销")
+        expect(p.locator(".toast")).to_contain_text("已恢复 3 项",timeout=20000)
+        assert target.is_dir() and not list(target.iterdir())
+        assert set(f.name for f in source.iterdir())==set(documents+same+other)
+        print("PASS twins",flush=True)
+        return
+    if case=="background":
+        user=root/"模拟用户"
+        source=user/"下载"
+        for n in range(140):
+            (source/f"{n:03}.txt").write_text(f"北辰计划_项目周报第{n:03}期",encoding="utf-8")
+        for name in ("BetterGI.OnlineInst.r223.exe","carryover.zip"):
+            (source/name).write_bytes(name.encode())
+        (source/"工程"/".git").mkdir(parents=True)
+        (source/"工程"/"原始.txt").write_text("工程目录原件",encoding="utf-8")
+        click("开始设置")
+        for _ in range(3):click("下一步")
+        p.get_by_role("switch",name="本机内容识别").click()
+        p.get_by_role("switch",name="按标题建议命名").click()
+        p.get_by_role("switch",name="保留本机标题索引").click()
+        capture(p,"40-local-memory")
+        assert p.locator(".brand").bounding_box()["x"]>=0
+        click("下一步")
+        click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        click("存量预览")
+        click("后台识别全部标题")
+        expect(button("暂停识别")).to_be_visible()
+        click("暂停识别");expect(button("继续识别")).to_be_visible()
+        capture(p,"41-index-paused")
+        click("继续识别")
+        click("返回圆环")
+        expect(p.locator(".index-status")).to_be_visible()
+        capture(p,"42-index-ring")
+        expect(p.locator(".index-status")).to_contain_text("识别完成",timeout=90000)
+        p.locator(".index-status").click()
+        chip=p.locator(".group-strip button").filter(has_text="北辰计划").first
+        expect(chip).to_contain_text("140",timeout=18000)
+        chip.click()
+        expect(button("确认归档 140 项")).to_be_visible()
+        capture(p,"43-dossier")
+        click("确认归档 140 项");expect(p.locator("dialog .batch-summary")).to_contain_text("北辰计划")
+        click("确认移动")
+        expect(button("存量预览")).to_be_visible(timeout=60000)
+        capture(p,"44-archive-ring")
+        assert len(list((user/"文档"/"项目资料"/"北辰计划").glob("*.txt")))==140
+        assert (source/"工程"/"原始.txt").read_text(encoding="utf-8")=="工程目录原件"
+        assert (source/"carryover.zip").exists() and (source/"BetterGI.OnlineInst.r223.exe").exists()
+        click("撤销上次归档")
+        click("确认撤销")
+        expect(button("存量预览")).to_be_visible(timeout=60000)
+        expect(p.locator(".toast")).to_contain_text("已恢复 140 项",timeout=60000)
+        assert all((source/f"{n:03}.txt").read_text(encoding="utf-8")==f"北辰计划_项目周报第{n:03}期" for n in range(140))
+        print("PASS background",flush=True)
+        return
     if case=="misgroup":
         user,source,trips,packages,other=setup_mixed(p,root,click)
         p.locator(".toast").wait_for(state="hidden",timeout=9000)
@@ -170,7 +398,6 @@ def exercise(p,root,click,button,case):
         click("下一步")
         p.get_by_role("switch",name="本机内容识别").click()
         click("下一步")
-        click("发现资料组")
         expect(p.locator(".discovered-set").first).to_contain_text("北辰计划")
         capture(p,"23-discovery")
         p.locator(".discovered-set").first.click()
@@ -235,6 +462,48 @@ def exercise(p,root,click,button,case):
     lab=root/"profile"/"体验区"
     assert (lab/"下载"/"开源工具示例"/"Cargo.toml").is_file()
     assert int(p.locator(".big-number").inner_text().replace(",",""))>=25
+    if case=="recall":
+        click("资料分组")
+        first=p.locator(".spoke.pos-0")
+        group=first.locator("span").first.inner_text()
+        total=int(first.locator("b").inner_text())
+        first.hover()
+        expect(p.locator(".orbit-preview")).to_contain_text(group)
+        capture(p,"56-orbit-inspect")
+        frame=p.locator(".orbit").bounding_box()
+        x=frame["x"]+frame["width"]*.5
+        y=frame["y"]+frame["height"]*(.5-215/820)
+        p.mouse.move(x,y)
+        expect(p.locator(".orbit-preview")).to_contain_text(group)
+        p.mouse.click(x,y)
+        expect(p.locator(".file-line")).to_have_count(total)
+        click("返回圆环")
+        p.mouse.move(20,130)
+        p.keyboard.press("Control+k")
+        box=p.locator('input[type=search]')
+        box.fill("帮我找一下今天归档的线性代数试卷，不要答案")
+        expect(p.locator(".file-line")).to_have_count(3,timeout=5000)
+        assert all("线性代数" in name and "答案" not in name for name in p.locator(".file-identity strong").all_text_contents())
+        capture(p,"45-search")
+        box.fill("上个月归档的线性代数")
+        expect(p.locator(".file-line")).to_have_count(0)
+        box.fill("今天的压缩包")
+        expect(p.locator(".file-line")).to_have_count(3)
+        box.fill("线性代数 B卷")
+        expect(p.locator(".file-line")).to_have_count(1)
+        box.fill("今天的 005.pdf")
+        click("查找未归档文件")
+        expect(p.get_by_placeholder("按名称、标题或分组查找")).to_have_value("今天的 005.pdf")
+        expect(p.locator(".search-cues")).to_contain_text("已忽略")
+        expect(button("核对 005.pdf")).to_be_visible(timeout=16000)
+        p.keyboard.press("Escape")
+        expect(p.locator(".view-toggle .chosen")).to_have_text("资料分组")
+        capture(p,"46-project-ring")
+        p.locator(".spoke").filter(has_text="更多分组").first.click()
+        expect(p.locator(".all-groups button").first).to_be_visible()
+        capture(p,"47-projects")
+        print("PASS recall",flush=True)
+        return
     if case=="ai":
         click("存量预览")
         expect(button("核对 005.pdf")).to_be_visible(timeout=12000)
@@ -310,8 +579,11 @@ def exercise(p,root,click,button,case):
     click("存量预览")
     expect(p.locator(".file-line").first).to_be_visible()
     capture(p,"14-review")
-    click("识别下一批标题")
-    p.locator(".progress-veil").wait_for(state="hidden",timeout=40000)
+    if button("识别下一批标题").is_visible():
+        click("识别下一批标题")
+        p.locator(".progress-veil").wait_for(state="hidden",timeout=40000)
+    else:
+        expect(p.locator(".file-line").filter(has_text="005.pdf")).to_contain_text("高等代数期末模拟试卷_E卷.pdf")
     capture(p,"15-ocr")
     click("核对 005.pdf")
     capture(p,"16-custom")
@@ -340,5 +612,5 @@ def exercise(p,root,click,button,case):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","onboarding","compact","misgroup"],default="full")
+    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","onboarding","compact","misgroup","background","recall","twins","many","habits","media"],default="full")
     args=parser.parse_args();run(args.case)

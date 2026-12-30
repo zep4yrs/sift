@@ -6,7 +6,16 @@
 
 [下载 Windows 版](https://github.com/zep4yrs/sift/releases/latest) · [CNB 国内下载](https://cnb.cool/feng-qiao/sift/-/releases) · [产品演示](https://work.feng-qiao.top/zh/works/sift) · [使用手册](docs/使用说明.md) · [English](README.en.md)
 
-![拾序的体验区。圆环汇总六种文件类型，底部显示试卷从旧名到新名的变化。](docs/screens/10-auto.png)
+![在圆环上预览课程素材组的文件数、大小、格式、最近一份文件和位置](docs/screens/56-orbit-inspect.png)
+
+## 从一堆下载到一组资料
+
+- **先看圆环。** 切换到「资料分组」，停在彩色刻度上预览文件数、大小、格式和最近去向。点刻度进入清单。文件多时可以直接搜组名、路径或组里的文件。
+- **让电脑慢慢读。** 开启本机识别后，旧文件可在后台逐份读取。圆环显示进度，随时暂停。年报会区分公司、年份、摘要和修订版。音乐标签和照片拍摄时间由你单独授权。
+- **让下一份有去处。** 开启历史学习后，同一来源、项目、格式的两份手动归档可以给下一份提供建议。你可以忘记这条习惯，撤销的记录也不再参与。
+- **想不起来名字时按 Ctrl+K。** 试试“上周从桌面归档到文档的 PDF”或“今天的线性代数试卷，不要答案”。还可按大小、组名、旧名和已索引的封面主色查找。
+
+![用时间、科目和排除词从本机整理记录找回三份试卷](docs/screens/45-search.png)
 
 ## 第一次使用
 
@@ -37,16 +46,18 @@
 - [验收记录](docs/交付验收.md) 列出实测环境、合成样本、操作流程和局限。印刷标题测试结果不能代替实际资料的分类准确率。
 - [产品定位](docs/竞品与定位.md)、[内核设计](docs/engine.md)、[识别方案](docs/recognition.md) 和 [场景走查](docs/scenarios.md) 是早期设计记录。
 
-## 0.1.1 的调整
+## 从 0.1.1 升级
 
-- 修复部分英文软件名和压缩包被误判为出行资料的问题。完整单词、中文短语和标题提供证据，含糊的单词要有其他线索支持。
-- “建议成组”只会一起选择分组、来源和实际去向一致的可处理文件。点击后列表显示选中组，确认框明确给出来源、目标与数量。
-- 自动识别会忽略文档编号等页眉。Windows ML 支持时，推理会限制单算子线程数并关闭线程空转。
-- 当前版本与旧版共用用户设置。使用新版前先在托盘退出旧版，打开新版后重新进入存量预览即可。
+先从托盘退出旧版，再打开 1.0.0。标准版和 Lite 使用同一份设置和历史。已有的保留项、设置草稿与撤销记录继续有效。新增的历史学习、打开预览时自动识别、媒体标签与本机标题索引不会自行开启。
+
+- [后台识别进度](docs/screens/42-index-ring.png) · [个人归档习惯](docs/screens/54-habits.png) · [在 160 组资料中查找](docs/screens/50-all-groups.png) · [只读核对同内容副本](docs/screens/48-twins.png)
+- 一组文件有相同来源和实际接收位置时，才可以一起确认。已有目录单独核对，批量移动和撤销随时可以在当前文件完成后停止。
+- 工程、疑似解压的文件、字幕、照片配套文件和分卷受到保护。中断时如两处文件身份不明，保留两端并暂停，可在「整理历史 → 需复核」重新核对。
+- 选用标题索引时，路径、标题和封面主色等信息会保存在本机，可单独清除。文件名和去向仍会保留在操作历史里。更多变化见[更新记录](CHANGELOG.md)。
 
 ## 开发环境
 
-需要 Windows x64、WebView2、Rust stable MSVC、Visual Studio Build Tools 的 C++ x64 工具、Windows SDK、Node.js、npm 和 PowerShell 7。已将标准版的量化模型、Tiny OCR 模型、词表与参考向量保存在 src-tauri/models 中。常规构建无需下载 Python 模型。
+需要 Windows x64、WebView2、Rust stable MSVC、Visual Studio Build Tools 的 C++ x64 工具、Windows SDK、Node.js 24、npm 和 PowerShell 7。已将标准版的量化模型、Tiny OCR 模型、词表与参考向量保存在 src-tauri/models 中。常规构建无需下载 Python 模型。
 
 ```powershell
 npm ci
@@ -65,7 +76,7 @@ npm run package:lite
 npm run package:windows
 ```
 
-npm test 包含 TypeScript、前端构建、Rust 格式检查、Clippy、默认版和 Lite 内核测试。窗口测试额外需要 Python 3.11+ 与 playwright 包，连接本地 WebView2 调试实例。调试构建只在测试进程显式设置隔离目录后启用测试路径，正式版不使用这些变量。隔离的窗口测试可以与正式版同时运行。
+npm test 包含本机搜索与分组用例、TypeScript、前端构建、Rust 格式检查、Clippy、默认版和 Lite 内核测试。窗口测试额外需要 Python 3.11+ 与 playwright 包，连接本地 WebView2 调试实例。调试构建只在测试进程显式设置隔离目录后启用测试路径，正式版不使用这些变量。隔离的窗口测试可以与正式版同时运行。
 
 如果需要重新生成或验证附加资源，可使用以下入口。
 
@@ -76,14 +87,16 @@ npm test 包含 TypeScript、前端构建、Rust 格式检查、Clippy、默认�
 | scripts/model-pack.ps1 | 可选。下载并校验约 1.47 GB 的 CPU 推理库和 GLM 权重，编译独立进程，重建校验清单。清单变化后须重新编译主程序。 |
 | scripts/notices.py | 在安装依赖后生成随程序分发的第三方许可清单。 |
 | scripts/release.ps1 -IncludeVision | 构建标准版、安装包并复制已校验的增强包。使用 -Offline 可限制 Cargo 只读已缓存的依赖。 |
-| scripts/verify.ps1 -Ui -Vision -ReleaseArtifacts | 全套回归，额外需要 .local/glm/assets 中的增强包、两个版本的发布文件和命令行 7-Zip。 |
+| scripts/verify.ps1 -Ui -Vision -ReleaseArtifacts | 桌面、增强识别与成品回归。额外需要 .local/glm/assets 中的增强包、两个版本的发布文件和命令行 7-Zip。 |
+| scripts/verify.ps1 -Upgrade -Scale | 从本地 Git 历史构建原版 0.1.1 内核并生成临时旧档案，验证迁移、隐私开关、冲突复核与撤销。另用优化构建预览、移动并恢复 5,000 个临时文件。需要完整 Git 历史、对应 Cargo 缓存与窗口测试环境。 |
 | tests/record.py | 在隔离目录重放真实桌面操作，使用 ffmpeg 输出无声演示。加 --groups 可重放出行资料与压缩包的分组回归。 |
 | scripts/archives.py | 用 Python 3.11+ 为两个版本生成免安装压缩包、源码快照和 SHA-256 清单。增强包单独保留。 |
+| scripts/stage-release.py | 准备安装包与便携文件，校验录屏、增强包与许可，准备两站共用的八份附件并写入校验清单。需要先构建两版、准备可选包、运行两段录屏和编写发行说明。只处理本地文件。 |
 | tests/bench_headings.py | 用临时排版的合成标题测试发布程序，记录耗时和进程工作集。需要 Pillow、psutil 和本机中文字体。 |
 
 ## 发行与校验
 
-当前版本的[发行说明](docs/releases/0.1.1/README.md)和[校验清单](docs/releases/0.1.1/SHA256SUMS.txt)随源码保存。在 Windows 中用 `Get-FileHash -Algorithm SHA256 文件名` 核对下载文件。两处发行页使用同一套附件。
+当前版本的[发行说明](docs/releases/1.0.0/README.md)和[校验清单](docs/releases/1.0.0/SHA256SUMS.txt)随源码保存。在 Windows 中用 `Get-FileHash -Algorithm SHA256 文件名` 核对下载文件。两处发行页使用同一套附件。
 
 维护者先核对版本号、更新发行清单，运行 `node scripts/mirror-release.mjs check`。GitHub 发行版公开后，再向 CNB 推送同一版本标签。CNB 逐项比对标签中的 SHA-256，先发布四个 Windows 包与两段演示，再单独校验和上传可选视觉包。
 

@@ -6,8 +6,13 @@ def run():
     version=json.loads((ROOT/"src-tauri/tauri.conf.json").read_text("utf-8"))["version"]
     mixed="--groups" in sys.argv
     dest=ROOT/"release"/version/("拾序-分组校验与撤销.mp4" if mixed else "拾序-自动归档与撤销.mp4")
-    dest.parent.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="SiftTour-",dir=os.environ.get("SIFT_RECORD_DIR"),ignore_cleanup_errors=True) as folder,sync_playwright() as pw:
+    dest.parent.mkdir(parents=True,exist_ok=True)
+    location=os.environ.get("SIFT_RECORD_DIR")
+    if location:
+        location=Path(location).resolve(strict=True)
+        if location.is_relative_to(ROOT) or any((p/".git").exists() for p in [location,*location.parents]):
+            raise ValueError("SIFT_RECORD_DIR must be outside a source tree")
+    with tempfile.TemporaryDirectory(prefix="SiftTour-",dir=location,ignore_cleanup_errors=True) as folder,sync_playwright() as pw:
         root=Path(folder)
         proc,browser,p=open_test(root,pw.chromium)
         buttons=lambda name:p.get_by_role("button",name=name,exact=True).first
@@ -15,8 +20,8 @@ def run():
         cap=p.context.new_cdp_session(p)
         frames=[]
         def frame(e):
-            cap.send("Page.screencastFrameAck",{"sessionId":e["sessionId"]})
             frames.append((time.perf_counter(),base64.b64decode(e["data"])))
+            cap.send("Page.screencastFrameAck",{"sessionId":e["sessionId"]})
         cap.on("Page.screencastFrame",frame)
         try:
             if mixed:
@@ -37,12 +42,12 @@ def run():
                 expect(p.locator(".file-line")).to_have_count(20)
                 pause(1500)
                 chip("可执行程序");pause(1600)
-                hit("查看全部");pause(500)
+                hit("取消分组筛选");pause(500)
                 chip("压缩包");pause(1500)
                 hit("确认归档 4 项")
                 expect(p.locator(".batch-summary")).to_contain_text("压缩包")
                 pause(1700);hit("取消");pause(400)
-                hit("查看全部");pause(600)
+                hit("取消分组筛选");pause(600)
                 chip("行程出行")
                 assert set(p.locator(".file-line .file-identity strong").all_text_contents())==set(trips)
                 pause(1450);hit("确认归档 10 项")
@@ -78,17 +83,27 @@ def run():
                 expect(p.locator(".receipt").get_by_text("线性代数期末模拟试卷_D卷.pdf")).to_be_visible(timeout=29000)
                 assert (root/"profile/体验区/文档/学习/线性代数/期末模拟试卷/线性代数期末模拟试卷_D卷.pdf").is_file()
                 p.wait_for_timeout(1800)
-                click("资料分组");p.wait_for_timeout(1800)
-                click("整理历史");p.wait_for_timeout(1000)
+                click("资料分组");p.wait_for_timeout(650)
+                p.locator(".spoke.pos-0").hover()
+                expect(p.locator(".orbit-preview")).to_be_visible()
+                p.wait_for_timeout(2000)
+                p.mouse.move(35,146)
+                p.keyboard.press("Control+k");p.wait_for_timeout(1000)
+                p.locator('input[type=search]').fill("今天的线性代数试卷，不要答案")
+                expect(p.locator(".file-line")).to_have_count(4)
+                p.wait_for_timeout(1800)
+                p.locator('input[type=search]').fill("")
                 p.locator('input[type=search]').press_sequentially("004.pdf",delay=115)
                 expect(p.locator(".file-line")).to_have_count(1)
                 p.wait_for_timeout(850)
-                p.locator(".file-line .file-identity").click();p.wait_for_timeout(1700)
-                click("撤销此项");p.wait_for_timeout(1200);click("确认撤销")
+                click("选择全部可撤销记录");p.wait_for_timeout(900)
+                click("撤销所选");p.wait_for_timeout(1200);click("确认撤销")
                 expect(p.locator(".file-line .state")).to_have_text("已撤销")
                 assert (root/"profile/体验区/下载/004.pdf").read_bytes()==(ROOT/"src-tauri/fixtures/linear.pdf").read_bytes()
                 p.wait_for_timeout(1300);click("返回圆环");p.wait_for_timeout(1600)
             cap.send("Page.stopScreencast")
+            cap.remove_listener("Page.screencastFrame",frame)
+            p.wait_for_timeout(250)
         finally:
             try:p.evaluate("() => { window.__TAURI_INTERNALS__.invoke('request', {req:{op:'exit'}}).catch(()=>{}); }");proc.wait(timeout=6)
             except Exception:

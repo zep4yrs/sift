@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Habits } from './Habits'
 import { version } from '../package.json'
 import {
   ArrowLeft,
@@ -41,6 +42,7 @@ export function Prefs({
 }: { setup: (step?: number, config?: Config) => void; leave: () => void } & AppProps) {
   const [tab, change] = useState<'main' | 'paths' | 'protection' | 'misc'>('main')
   const [notices, showNotices] = useState('')
+  const [confirmClear, setConfirmClear] = useState(false)
   const c = s.config
   const pickVision = () =>
     task('正在核验 GLM-OCR 模型包', async () => {
@@ -144,6 +146,31 @@ export function Prefs({
                 </span>
                 <ChevronRight />
               </button>
+              {confirmClear && (
+                <Overlay title="清除本机标题索引？" close={() => setConfirmClear(false)}>
+                  <p className="dialog-copy">
+                    停止后台识别并清除已缓存的标题。原件、归档历史和归组样例会保留。已打开的预览可以重新扫描。
+                  </p>
+                  <div className="actions">
+                    <button className="secondary" onClick={() => setConfirmClear(false)}>
+                      取消
+                    </button>
+                    <button
+                      className="primary"
+                      onClick={() =>
+                        task('正在清除标题索引', async () => {
+                          await call('index_control', { action: 'clear' })
+                          await refresh()
+                          setConfirmClear(false)
+                          notify('本机标题索引已清除')
+                        })
+                      }
+                    >
+                      确认清除
+                    </button>
+                  </div>
+                </Overlay>
+              )}
               <button className="setting-row" onClick={() => setup(3)}>
                 <ScanText />
                 <span className="info-lines">
@@ -161,6 +188,24 @@ export function Prefs({
                 </span>
                 <ChevronRight />
               </button>
+              <div className="setting-row">
+                <FolderTree />
+                <span className="info-lines">
+                  <strong>个人习惯与本机索引</strong>
+                  <small>
+                    {c.useHistory && c.mode !== 'rules' ? '参考手动归档历史' : '未参考历史'} ·{' '}
+                    {c.keepIndex && c.readContent && c.mode !== 'rules'
+                      ? '已索引 ' +
+                        (s.indexing.saved + s.entries.filter((e) => e.heading || e.tone).length) +
+                        ' 份资料'
+                      : '标题仅在本次运行中使用'}
+                  </small>
+                </span>
+                <Habits s={s} task={task} refresh={refresh} />
+                <button className="secondary" onClick={() => setConfirmClear(true)}>
+                  清除索引
+                </button>
+              </div>
               <button className="setting-row" onClick={pickVision}>
                 <FolderOpen />
                 <span className="info-lines">

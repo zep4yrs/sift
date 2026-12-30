@@ -117,6 +117,10 @@ enum Op {
         draft: Draft,
     },
     DiscardDraft,
+    Habits,
+    ForgetHabit {
+        id: String,
+    },
     Discover {
         config: Config,
     },
@@ -158,6 +162,9 @@ enum Op {
         paused: bool,
     },
     Cancel,
+    Recheck {
+        id: String,
+    },
     Locate {
         id: String,
         history: bool,
@@ -170,6 +177,17 @@ enum Op {
     LeaveLab,
     Inject,
     ClearNotices,
+    CompareCopies {
+        token: String,
+    },
+    ConfirmExisting {
+        ids: Vec<String>,
+    },
+    IndexControl {
+        action: String,
+        #[serde(default)]
+        token: String,
+    },
     AutoStart {
         enabled: bool,
     },
@@ -213,6 +231,18 @@ fn personal(data: &Path) -> Result<Engine> {
         return Ok(mock);
     }
     Ok(engine)
+}
+fn batch_emitter(app: &AppHandle) -> impl FnMut(BatchProgress) + '_ {
+    let mut last = std::time::Instant::now();
+    move |p| {
+        if p.processed == 0
+            || p.processed == p.total
+            || last.elapsed() >= Duration::from_millis(100)
+        {
+            let _ = app.emit("sift-batch", p);
+            last = std::time::Instant::now();
+        }
+    }
 }
 fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
     match &req {
@@ -299,7 +329,14 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
             s.engine = engine;
             s.refresh();
         }
+        Op::Habits => return Ok(json!(s.engine.habits()?)),
+        Op::ForgetHabit { id } => s.engine.forget_habit(&id)?,
         Op::Inject => lab::inject(&mut s.engine)?,
+        Op::IndexControl { action, token } => {
+            return Ok(json!(s.engine.index_control(&action, &token)?))
+        }
+        Op::CompareCopies { token } => return Ok(json!(s.engine.compare_copies(&token)?)),
+        Op::ConfirmExisting { ids } => return Ok(json!(s.engine.confirm_existing(&ids)?)),
         Op::ClearNotices => s.engine.clear_notices(),
         Op::Preference { key, value } => {
             let mut a = s.engine.active.clone().context("请先完成设置")?;
@@ -343,9 +380,20 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
             return Ok(json!(s.engine.inspect_dir(&id, target, folder)?))
         }
         Op::Customize { choice } => return Ok(json!(s.engine.customize(&choice)?)),
-        Op::Commit { ids, directory } => return Ok(json!(s.engine.commit(&ids, directory)?)),
-        Op::Undo { ids } => return Ok(json!(s.engine.undo(&ids)?)),
+        Op::Commit { ids, directory } => {
+            return Ok(json!(s.engine.commit_with_progress(
+                &ids,
+                directory,
+                batch_emitter(app)
+            )?))
+        }
+        Op::Undo { ids } => {
+            return Ok(json!(s
+                .engine
+                .undo_with_progress(&ids, batch_emitter(app))?))
+        }
         Op::Keep { ids, hold } => s.engine.keep(&ids, hold)?,
+        Op::Recheck { id } => return Ok(json!(s.engine.recheck(&id)?)),
         Op::Locate { id, history } => {
             let p = s.engine.locate(&id, history)?;
             explorer(&p, true)?;
@@ -513,6 +561,39 @@ fn run() -> Result<()> {
             if !minimized {
                 go_home(app.handle())
             }
+            let index_ctl = ctl.clone();
+            let events = app.handle().clone();
+            std::thread::spawn(move || {
+                let mut last = std::time::Instant::now();
+                let mut previous = (0, 0, "idle");
+                loop {
+                    let job = if let Ok(mut s) = index_ctl.session.try_lock() {
+                        s.engine.next_index_job()
+                    } else {
+                        None
+                    };
+                    let busy = job.is_some();
+                    if let Some(job) = job {
+                        let outcome = job.run();
+                        if let Ok(mut s) = index_ctl.session.lock() {
+                            s.engine.accept_index(outcome);
+                        }
+                    }
+                    if let Ok(s) = index_ctl.session.try_lock() {
+                        let status = s.engine.index_progress();
+                        let state = (status.processed, status.total, status.phase);
+                        if state != previous
+                            && (status.phase == "finished"
+                                || last.elapsed() >= Duration::from_millis(350))
+                        {
+                            previous = state;
+                            last = std::time::Instant::now();
+                            let _ = events.emit("sift-index", status);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(if busy { 22 } else { 300 }));
+                }
+            });
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(750));

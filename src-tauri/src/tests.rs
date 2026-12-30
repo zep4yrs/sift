@@ -97,6 +97,7 @@ fn sample_contract_from_real_scan() {
     let r = Reading {
         text: "线 性 代 数 期 末 模 拟 试 卷 D 卷".into(),
         source: "PDF 第 1 页 OCR".into(),
+        tone: String::new(),
         uncertain: false,
     };
     let i = analyze(p, Some(&r));
@@ -124,6 +125,7 @@ fn sample_contract_from_real_scan() {
             Some(&Reading {
                 text: t.into(),
                 source: "文档标题".into(),
+                tone: String::new(),
                 uncertain: false,
             }),
         );
@@ -959,6 +961,7 @@ fn names_need_a_whole_word_and_consistent_evidence() {
         Some(&crate::reader::Reading {
             text: "个人求职简历".into(),
             source: "文本".into(),
+            tone: String::new(),
             uncertain: false,
         }),
     );
@@ -971,6 +974,7 @@ fn software_never_inherits_a_document_topic_or_an_extension_only_example() {
     let q = crate::reader::Reading {
         text: "电子客票预订确认单".into(),
         source: "不应采信".into(),
+        tone: String::new(),
         uncertain: false,
     };
     let stems = [
@@ -1024,4 +1028,1584 @@ fn generically_named_receipts_are_not_invented_projects() {
     let projects = bundles(files.iter().map(|p| p.as_path()));
     assert_eq!(projects.len(), 2);
     assert!(projects.values().all(|name| name == "北辰计划"));
+}
+
+#[test]
+fn dossier_continuity_and_same_format() {
+    for (n, mixed) in [
+        (3, false),
+        (80, true),
+        (81, true),
+        (500, true),
+        (5_000, false),
+    ] {
+        let files: Vec<_> = (0..n)
+            .map(|i| {
+                let ext = if mixed && i % 2 == 0 { "docx" } else { "pdf" };
+                Path::new(r"C:\Tmp").join(format!("北辰计划_资料{i:04}.{ext}"))
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        let result = crate::recognition::bundles(files.iter().map(|p| p.as_path()));
+        eprintln!(
+            "dossier {n} ({mixed}) => {} in {:?}",
+            result.len(),
+            started.elapsed()
+        );
+        assert_eq!(result.len(), n);
+        assert!(result.values().all(|anchor| anchor == "北辰计划"));
+    }
+}
+
+#[test]
+fn dossier_position_and_project_boundaries() {
+    let files = [
+        r"C:\Tmp\北辰计划_合同.pdf",
+        r"C:\Tmp\预算_北辰计划.docx",
+        r"C:\Tmp\现场_北辰计划.png",
+        r"C:\Tmp\【北辰计划】签字页.pdf",
+        r"C:\Tmp\财务-北辰计划-2025年.xlsx",
+        r"C:\Tmp\星河计划_合同.pdf",
+        r"C:\Tmp\预算_星河计划.docx",
+        r"C:\Tmp\现场_星河计划.png",
+        r"C:\Tmp\北辰计划_星河计划_对比.pdf",
+        r"C:\Tmp\北辰计划_安装.zip",
+        r"C:\Tmp\星河计划_工具.exe",
+        r"C:\Else\北辰计划_待办.pdf",
+        r"C:\Tmp\对账单_副本.pdf",
+        r"C:\Tmp\会议纪要_副本.pdf",
+    ]
+    .map(std::path::PathBuf::from);
+    for ordered in [
+        files.clone().to_vec(),
+        files.iter().rev().cloned().collect(),
+    ] {
+        let result = crate::recognition::bundles(ordered.iter().map(|p| p.as_path()));
+        for (i, p) in files.iter().enumerate() {
+            let expect = match i {
+                0..=4 => Some("北辰计划"),
+                5..=7 => Some("星河计划"),
+                _ => None,
+            };
+            assert_eq!(result.get(&key(p)).map(String::as_str), expect, "{p:?}");
+        }
+    }
+}
+
+#[test]
+fn dossier_generic_latin_dates_and_browser_copies_do_not_start_a_group() {
+    let files = [
+        "附件_扫描版.pdf",
+        "附件_扫描版.docx",
+        "新建_文档.pdf",
+        "新建_文档.txt",
+        "屏幕截图_20260120.png",
+        "annual_report_2024.pdf",
+        "annual_report_2025.pdf",
+        "report_2025_01.xlsx",
+        "report_2025_02.pdf",
+        "客户资料_最终版.pdf",
+        "客户资料_初稿.docx",
+        "2025年_年度报告.pdf",
+        "2026年_年度报告.pdf",
+        "design_overview.pdf",
+        "design_requirements.docx",
+        "会议纪要_修订稿.pdf",
+        "会议记录_修订稿.pdf",
+        "孤帆计划_合同.pdf",
+        "孤帆计划_合同(1).pdf",
+        "孤帆计划_合同 (2).pdf",
+        "项目资料_第130期.pdf",
+        "项目资料_第131期.pdf",
+        "LOGO_高清版.png",
+        "样张_高清版.jpg",
+        "隐私_13800138000.docx",
+        "明细_13800138000.pdf",
+        "资料文档-第003期-课程附录.txt",
+    ]
+    .map(|s| Path::new(r"C:\Tmp").join(s));
+    let groups = crate::recognition::bundles(files.iter().map(|p| p.as_path()));
+    assert!(groups.is_empty(), "{groups:#?}");
+}
+
+#[test]
+fn dossier_title_evidence_requires_opt_in_and_carries_a_useful_name() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for (name, body) in [
+        ("001.txt", "北辰计划 · 交付清单"),
+        ("002.txt", "【北辰计划】项目总结"),
+        ("003.txt", "北辰计划：会议记录"),
+        ("004.txt", "星河计划 · 合同草案"),
+    ] {
+        fs::write(d.join("下载").join(name), body).unwrap();
+    }
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.smart_names = true;
+    });
+    assert!(app
+        .scan(0)
+        .unwrap()
+        .items
+        .iter()
+        .all(|i| i.insight.bundle.is_empty()));
+    let scan = app.scan(4).unwrap();
+    for i in &scan.items {
+        if i.name == "004.txt" {
+            assert!(i.insight.bundle.is_empty());
+            continue;
+        }
+        assert_eq!(i.group, "北辰计划", "{i:#?}");
+        assert!(i.reason.contains("标题") && !i.automatic);
+        let target = i.to.as_ref().unwrap();
+        assert_eq!(
+            target.parent(),
+            Some(d.join(r"文档\项目资料\北辰计划").as_path())
+        );
+        assert_eq!(label(target), i.insight.suggestion);
+        assert_ne!(label(target), i.name);
+    }
+    assert!(!d.join(r"文档\项目资料").exists());
+}
+
+#[test]
+fn annual_titles_keep_entity_year_and_edition() {
+    use crate::{reader::Reading, recognition::analyze};
+    for (text, expected) in [
+        ("星河科技2025年年度报告", "星河科技_2025_年度报告.txt"),
+        (
+            "星河科技股份有限公司\n2024年度报告（修订版）",
+            "星河科技股份有限公司_2024_年度报告_修订版.txt",
+        ),
+        (
+            "2023年度报告摘要\n星河科技有限公司",
+            "星河科技有限公司_2023_年度报告_摘要.txt",
+        ),
+        (
+            "星河科技 2025 年度报告（草案）",
+            "星河科技_2025_年度报告_草案.txt",
+        ),
+        (
+            "北辰集团2023年度报告（更正后）",
+            "北辰集团_2023_年度报告_更正后.txt",
+        ),
+    ] {
+        let i = analyze(
+            Path::new("004.txt"),
+            Some(&Reading {
+                text: text.into(),
+                source: "首行".into(),
+                tone: String::new(),
+                uncertain: false,
+            }),
+        );
+        assert_eq!(i.suggestion, expected, "{i:?}");
+        assert_eq!(i.bundle, expected.split('_').next().unwrap());
+        assert_eq!(i.topic, "年度报告");
+        assert!(!i.conflict);
+    }
+    for (name, text) in [
+        ("北辰集团_2024年度报告.pdf", "星河科技2024年度报告"),
+        ("星河科技_2025年度报告.pdf", "星河科技2024年度报告"),
+        ("星河科技_2025年度报告摘要.pdf", "星河科技2025年度报告"),
+        ("004.pdf", "星河科技2024年度报告\n北辰集团2025年度报告"),
+    ] {
+        let i = analyze(
+            Path::new(name),
+            Some(&Reading {
+                text: text.into(),
+                ..Default::default()
+            }),
+        );
+        assert!(i.conflict && i.suggestion.is_empty(), "{name} => {i:?}");
+    }
+    let i = analyze(
+        Path::new("004.txt"),
+        Some(&Reading {
+            text: "年度报告".into(),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(i.suggestion, "年度报告.txt");
+    assert!(i.bundle.is_empty());
+}
+
+#[test]
+fn remembered_route_is_scoped_reversible_and_never_a_grant() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    for name in ["北辰计划_清单.pdf", "北辰计划_概览.pdf"] {
+        fs::write(source.join(name), name).unwrap();
+    }
+    start(&mut app, |c| {
+        c.sources.push(d.join("桌面"));
+    });
+    let scan = app.scan(0).unwrap();
+    let mut ids = vec![];
+    for i in scan.items {
+        let mut edit = Choice::original(i.id);
+        edit.target = Some(d.join("文档"));
+        edit.folder = Some(r"工作\设计部".into());
+        ids.push(app.customize(&edit).unwrap().id);
+    }
+    assert_eq!(app.commit(&ids, false).unwrap().done, 2);
+    drop(app);
+    let mut app = app_at(d);
+    let name = "预算_北辰计划.pdf";
+    fs::write(source.join(name), name).unwrap();
+    fs::write(d.join("桌面").join(name), name).unwrap();
+    let dest = d.join(r"文档\工作\设计部").join(name);
+    let scan = app.scan(0).unwrap();
+    let next = scan
+        .items
+        .iter()
+        .find(|i| i.from == source.join(name))
+        .unwrap();
+    assert_eq!(next.to.as_ref(), Some(&dest), "{next:?}");
+    assert!(next.reason.contains("历史") && !next.automatic);
+    assert!(scan
+        .items
+        .iter()
+        .any(|i| i.from == d.join("桌面").join(name) && i.to.as_ref() != Some(&dest)));
+    assert!(!dest.exists());
+    let entries = app.state().unwrap().entries;
+    assert_eq!(app.undo(&[entries[0].id.clone()]).unwrap().done, 1);
+    let scan = app.scan(0).unwrap();
+    assert!(
+        scan.items.iter().all(|i| !i.reason.contains("历史")),
+        "{:?}",
+        scan.items
+    );
+}
+
+#[test]
+fn project_folder_existing_ambiguous_and_replaced_are_not_implicit_grants() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let docs = d.join("文档");
+    let existing = docs.join("北辰计划");
+    fs::create_dir(&existing).unwrap();
+    for name in ["北辰计划_清单.pdf", "北辰计划_概览.pdf"] {
+        fs::write(d.join("下载").join(name), name).unwrap();
+    }
+    start(&mut app, |_| {});
+    let scan = app.scan(0).unwrap();
+    for i in &scan.items {
+        assert_eq!(
+            i.to.as_deref().and_then(Path::parent),
+            Some(existing.as_path())
+        );
+        assert!(
+            !i.automatic && i.state == State::Conflict && i.reason.contains("确认"),
+            "{i:?}"
+        );
+    }
+    assert_eq!(
+        app.commit(&[scan.items[0].id.clone()], false).unwrap().done,
+        0
+    );
+    let mut edit = Choice::original(scan.items[0].id.clone());
+    edit.target = Some(docs.clone());
+    edit.folder = Some("北辰计划".into());
+    let plan = app.customize(&edit).unwrap();
+    fs::rename(&existing, docs.join("原件")).unwrap();
+    fs::create_dir(&existing).unwrap();
+    assert_eq!(app.commit(&[plan.id], false).unwrap().done, 0);
+    fs::create_dir_all(docs.join(r"项目资料\北辰计划")).unwrap();
+    let scan = app.scan(0).unwrap();
+    assert!(scan
+        .items
+        .iter()
+        .all(|i| i.state == State::Conflict && i.reason.contains("多个") && !i.automatic));
+    assert!(fs::read_dir(&existing).unwrap().next().is_none());
+}
+
+#[test]
+fn project_untrusted_folder_inside_software_does_not_receive_files() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let project = d.join(r"文档\北辰计划");
+    fs::create_dir_all(project.join(".git")).unwrap();
+    for n in ["北辰计划_报告.pdf", "北辰计划_记录.txt"] {
+        fs::write(d.join("下载").join(n), n).unwrap();
+    }
+    start(&mut app, |_| {});
+    let scan = app.scan(0).unwrap();
+    assert!(scan.items.iter().all(|i| !i.automatic
+        && i.to.as_ref().is_none_or(|p| !child_of(p, &project))
+        || i.state == State::Conflict));
+    assert_eq!(fs::read_dir(project).unwrap().count(), 1);
+}
+
+fn with_preferences(c: &mut Config, changes: serde_json::Value) {
+    let mut v = serde_json::to_value(&*c).unwrap();
+    for (k, value) in changes.as_object().unwrap() {
+        v[k] = value.clone();
+    }
+    *c = serde_json::from_value(v).unwrap();
+}
+
+#[test]
+fn old_preferences_are_migrated_without_widening_access() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let app = app_at(d);
+    let mut old = serde_json::to_value(Config::defaults(&app.places)).unwrap();
+    for k in [
+        "useHistory",
+        "reportStyle",
+        "keepIndex",
+        "autoIndex",
+        "mediaTags",
+    ] {
+        old.as_object_mut().unwrap().remove(k);
+    }
+    let c: Config = serde_json::from_value(old).unwrap();
+    let new = serde_json::to_value(c).unwrap();
+    assert_eq!(new["useHistory"], false);
+    assert_eq!(new["keepIndex"], false);
+    assert_eq!(new["autoIndex"], false);
+    assert_eq!(new["mediaTags"], false);
+    assert_eq!(new["reportStyle"], "company");
+}
+#[test]
+fn personal_report_style_adapts_only_in_preview() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    for (n, year) in [("001.txt", 2023), ("002.txt", 2024)] {
+        fs::write(source.join(n), format!("星河科技{year}年度报告")).unwrap();
+    }
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.smart_names = true;
+        with_preferences(
+            c,
+            serde_json::json!({"reportStyle":"adaptive","useHistory":true}),
+        );
+    });
+    let mut ids = vec![];
+    for i in app.scan(4).unwrap().items {
+        let year = if i.name == "001.txt" { 2023 } else { 2024 };
+        let mut choice = Choice::original(i.id);
+        choice.custom_name = Some(format!("{year} 年报.txt"));
+        ids.push(app.customize(&choice).unwrap().id);
+    }
+    assert_eq!(app.commit(&ids, false).unwrap().done, 2);
+    fs::write(source.join("003.txt"), "星河科技2025年度报告（修订版）").unwrap();
+    fs::write(source.join("004.txt"), "北辰集团2025年度报告").unwrap();
+    let scan = app.scan(2).unwrap();
+    let a = scan.items.iter().find(|i| i.name == "003.txt").unwrap();
+    assert_eq!(a.insight.suggestion, "2025 年报_修订版.txt");
+    assert!(a.reason.contains("历史") && !a.automatic);
+    assert_eq!(
+        scan.items
+            .iter()
+            .find(|i| i.name == "004.txt")
+            .unwrap()
+            .insight
+            .suggestion,
+        "北辰集团_2025_年度报告.txt"
+    );
+    let mut c = app.active.as_ref().unwrap().config.clone();
+    with_preferences(
+        &mut c,
+        serde_json::json!({"useHistory":false,"reportStyle":"year"}),
+    );
+    let plan = app.trial(c, 3).unwrap();
+    let a = plan.items.iter().find(|i| i.name == "003.txt").unwrap();
+    assert_eq!(a.insight.suggestion, "2025_星河科技_年度报告_修订版.txt");
+    assert!(!a.reason.contains("历史"));
+}
+
+#[test]
+fn project_evidence_mismatch_and_exceptions_never_grant_auto() {
+    use crate::{
+        reader::Reading,
+        recognition::{analyze, applies, Match},
+    };
+    let root = Path::new(r"C:\Tmp");
+    let mut t = lab::example(root);
+    t.extensions = "txt".into();
+    t.rename = false;
+    t.anchor = "北辰计划".into();
+    t.exclude = String::new();
+    for (filename, title) in [
+        ("北辰计划_清单.txt", "星河计划_产品需求"),
+        ("北辰计划_星河计划_对比.txt", ""),
+        ("北辰计划_对比.txt", "北辰计划与星河计划对比表"),
+    ] {
+        let p = t.source.join(filename);
+        let r = Reading {
+            text: title.into(),
+            ..Default::default()
+        };
+        let i = analyze(&p, (!title.is_empty()).then_some(&r));
+        assert_ne!(applies(&t, &p, &i), Match::Yes, "{filename} and {title}");
+    }
+    t.anchor = "Sift".into();
+    assert_eq!(
+        applies(&t, &t.source.join("Sifter_说明.txt"), &Insight::default()),
+        Match::None
+    );
+    assert_eq!(
+        applies(&t, &t.source.join("Sift_说明.txt"), &Insight::default()),
+        Match::Yes
+    );
+    t.anchor = "星河科技".into();
+    t.rename = true;
+    for s in [
+        "星河科技2025年度报告摘要",
+        "星河科技2024年度报告（修订版）",
+        "星河科技2026年度报告草案",
+    ] {
+        let p = t.source.join("001.txt");
+        let i = analyze(
+            &p,
+            Some(&Reading {
+                text: s.into(),
+                ..Default::default()
+            }),
+        );
+        assert_ne!(applies(&t, &p, &i), Match::Yes, "{s}");
+    }
+}
+
+#[test]
+fn heading_index_requires_consent_and_file_identity() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    for (name, body) in [
+        ("001.txt", "北辰计划_首份合同"),
+        ("002.txt", "北辰计划_末次预算"),
+    ] {
+        fs::write(source.join(name), body).unwrap();
+    }
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.keep_index = true;
+    });
+    let first = app.scan(1).unwrap();
+    assert_eq!(
+        first
+            .items
+            .iter()
+            .filter(|i| !i.insight.title.is_empty())
+            .count(),
+        1
+    );
+    drop(app);
+    let mut app = app_at(d);
+    let next = app.scan(0).unwrap();
+    assert_eq!(
+        next.items
+            .iter()
+            .filter(|i| !i.insight.title.is_empty())
+            .count(),
+        1
+    );
+    assert_eq!(serde_json::to_value(&next).unwrap()["remaining"], 1);
+    let last = app.scan(1).unwrap();
+    assert_eq!(
+        last.items
+            .iter()
+            .filter(|i| !i.insight.title.is_empty())
+            .count(),
+        2
+    );
+    fs::write(source.join("001.txt"), "不同的文件以及不同的标题").unwrap();
+    let changed = app.scan(0).unwrap();
+    assert!(changed
+        .items
+        .iter()
+        .find(|i| i.name == "001.txt")
+        .unwrap()
+        .insight
+        .title
+        .is_empty());
+    assert_eq!(serde_json::to_value(&changed).unwrap()["remaining"], 1);
+    let mut c = app.active.as_ref().unwrap().config.clone();
+    c.keep_index = false;
+    let plan = app.trial(c.clone(), 0).unwrap();
+    app.activate(c, &plan.token, &[true; 6]).unwrap();
+    drop(app);
+    let mut app = app_at(d);
+    let off = app.scan(0).unwrap();
+    assert!(off.items.iter().all(|i| i.insight.title.is_empty()));
+    assert_eq!(serde_json::to_value(&off).unwrap()["remaining"], 2);
+    assert!(app.db.records(false).unwrap().is_empty());
+}
+
+#[test]
+fn default_no_cached_headings_and_held_files_skip_index() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for name in ["001.txt", "002.txt", "003.txt"] {
+        fs::write(d.join("下载").join(name), "海风档案_资料摘要").unwrap();
+    }
+    fs::create_dir_all(d.join(r"下载\软件\.git")).unwrap();
+    fs::write(d.join(r"下载\软件\004.txt"), "不应被识别").unwrap();
+    start(&mut app, |c| {
+        c.read_content = true;
+    });
+    let scan = app.scan(2).unwrap();
+    app.keep(
+        &[scan
+            .items
+            .iter()
+            .find(|i| i.name == "001.txt")
+            .unwrap()
+            .id
+            .clone()],
+        true,
+    )
+    .unwrap();
+    drop(app);
+    let mut app = app_at(d);
+    let scan = app.scan(0).unwrap();
+    assert!(scan.items.iter().all(|i| i.insight.title.is_empty()));
+    assert_eq!(serde_json::to_value(&scan).unwrap()["remaining"], 2);
+    assert_eq!(scan.folders, 1);
+    assert!(!scan.token.is_empty());
+}
+
+#[test]
+fn saved_titles_are_searchable_and_erasable_without_touching_history() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let path = d.join(r"下载\详细资料.txt");
+    let title = "人工智能在教育中的应用研究论文";
+    fs::write(&path, format!("{title}\n正文不得保留")).unwrap();
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.keep_index = true;
+    });
+    let plan = app.scan(1).unwrap();
+    assert_eq!(
+        app.commit(&[plan.items[0].id.clone()], false).unwrap().done,
+        1
+    );
+    drop(app);
+    let mut app = app_at(d);
+    let state = serde_json::to_value(app.state().unwrap()).unwrap();
+    assert_eq!(state["entries"][0]["heading"], title);
+    assert!(!state.to_string().contains("正文不得保留"));
+    app.index_control("clear", "").unwrap();
+    let state = serde_json::to_value(app.state().unwrap()).unwrap();
+    assert!(!state.to_string().contains(title));
+    let id = state["entries"][0]["id"].as_str().unwrap();
+    assert_eq!(app.undo(&[id.into()]).unwrap().done, 1);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        format!("{title}\n正文不得保留")
+    );
+}
+
+#[cfg(feature = "paddle")]
+#[test]
+fn blue_cover_without_a_title_is_a_search_hint_only() {
+    // An ordinary Windows 24-bit DIB without text.
+    let mut bmp = vec![0u8; 54 + 96 * 96 * 3];
+    let size = bmp.len() as u32;
+    bmp[0..2].copy_from_slice(b"BM");
+    for (offset, value) in [(2, size), (10, 54), (14, 40), (18, 96), (22, 96)] {
+        bmp[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bmp[26] = 1;
+    bmp[28] = 24;
+    for pixel in bmp[54..].chunks_exact_mut(3) {
+        pixel.copy_from_slice(&[218, 95, 17]);
+    }
+    let reading = crate::reader::decode("bmp", &bmp).unwrap();
+    let i = crate::recognition::analyze(Path::new("004.bmp"), Some(&reading));
+    assert_eq!(serde_json::to_value(&i).unwrap()["tone"], "蓝色");
+    assert!(i.topic.is_empty() && i.suggestion.is_empty());
+}
+
+#[test]
+fn background_queue_cancellation_and_stale_input_never_write_or_publish() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for n in ["001.txt", "002.txt", "003.txt"] {
+        fs::write(d.join("下载").join(n), "北辰计划_三月会议纪要").unwrap();
+    }
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.keep_index = true;
+    });
+    let scan = app.scan(0).unwrap();
+    assert!(app.index_control("start", "old-token").is_err());
+    app.index_control("start", &scan.token).unwrap();
+    let first = app.next_index_job().unwrap();
+    app.index_control("pause", "").unwrap();
+    app.accept_index(first.run());
+    assert_eq!(app.index_progress().processed, 0);
+    assert!(app.next_index_job().is_none());
+    app.index_control("resume", "").unwrap();
+    let first = app.next_index_job().unwrap().run();
+    fs::write(d.join(r"下载\001.txt"), "新文件").unwrap();
+    app.accept_index(first);
+    assert_eq!(app.index_progress().skipped, 1);
+    assert_eq!(app.index_progress().saved, 0);
+    let second = app.next_index_job().unwrap().run();
+    app.index_control("stop", "").unwrap();
+    app.accept_index(second);
+    assert_eq!(app.index_progress().saved, 0);
+    assert_eq!(app.index_progress().phase, "idle");
+    assert!(app.db.records(false).unwrap().is_empty());
+    assert_eq!(fs::read_dir(d.join("下载")).unwrap().count(), 3);
+}
+
+#[test]
+fn academic_subject_is_not_necessarily_a_course() {
+    let tmp = tempdir().unwrap();
+    let mut example = lab::example(tmp.path());
+    example.anchor = "人工智能".into();
+    example.rename = false;
+    for name in [
+        "人工智能应用研究论文.pdf",
+        "人工智能与机器学习文献综述.pdf",
+        "计算机网络学术论文.pdf",
+    ] {
+        let path = example.source.join(name);
+        let i = crate::recognition::analyze(&path, None);
+        assert!(!i.conflict && i.topic == "阅读资料", "{i:?}");
+        assert_ne!(
+            crate::recognition::applies(&example, &path, &i),
+            crate::recognition::Match::Yes
+        );
+    }
+    assert!(crate::recognition::analyze(Path::new("人工智能_旅行计划.pdf"), None).conflict);
+    assert_eq!(
+        crate::recognition::analyze(Path::new("人工智能期末试卷.pdf"), None).topic,
+        "人工智能 / 试卷与答案"
+    );
+}
+
+#[test]
+fn preview_only_duplicate_checks_and_safe_folder_consent() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let from = d.join("下载");
+    for (name, content) in [
+        ("字体.zip", "1234"),
+        ("字体(1).zip", "1234"),
+        ("字体(2).zip", "5678"),
+        ("别的软件.exe", "1234"),
+        ("北辰计划_说明.pdf", "清单"),
+        ("预算_北辰计划.xlsx", "预算"),
+        ("demo.dll", "1234"),
+        ("old-1.txt", "原件"),
+        ("old-2.txt", "原件"),
+        ("old-3.txt", "原件"),
+    ] {
+        fs::write(from.join(name), content).unwrap();
+    }
+    let target = d.join(r"文档\北辰计划");
+    fs::create_dir_all(&target).unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    let find = |name: &str| {
+        scan.items
+            .iter()
+            .find(|i| i.name == name)
+            .unwrap()
+            .id
+            .clone()
+    };
+    app.keep(&[find("old-3.txt")], true).unwrap();
+    fs::write(from.join("old-2.txt"), "changed").unwrap();
+    let dup = app.compare_copies(&scan.token).unwrap();
+    assert_eq!(dup.groups.len(), 1);
+    let mut ids = dup.groups[0].clone();
+    ids.sort();
+    let mut expected = vec![find("字体.zip"), find("字体(1).zip")];
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert!(app.compare_copies("old-token").is_err());
+    let projects = [find("北辰计划_说明.pdf"), find("预算_北辰计划.xlsx")];
+    assert!(app
+        .confirm_existing(&[projects[0].clone(), expected[0].clone()])
+        .is_err());
+    assert!(app
+        .confirm_existing(&[projects[0].clone(), projects[0].clone()])
+        .is_err());
+    let verified = app.confirm_existing(&projects).unwrap();
+    assert_eq!(verified.len(), 2);
+    assert!(verified
+        .iter()
+        .all(|i| i.state == State::Review && !i.automatic));
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    let ids = verified.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    fs::write(target.join("预算_北辰计划.xlsx"), "already here").unwrap();
+    let result = app.commit(&ids, false).unwrap();
+    assert_eq!(result.done, 1);
+    assert_eq!(result.issues.len(), 1);
+    assert_eq!(
+        fs::read_to_string(target.join("预算_北辰计划.xlsx")).unwrap(),
+        "already here"
+    );
+    assert!(from.join("字体.zip").exists() && from.join("字体(1).zip").exists());
+    start(&mut app, |_| {});
+    let scan = app.scan(0).unwrap();
+    assert!(app.compare_copies(&scan.token).is_err());
+}
+
+#[test]
+#[ignore = "physical volume test, run explicitly on a local temporary NTFS directory"]
+fn physical_scale_preview_move_restore() {
+    use std::time::Instant;
+    let count: usize = 5000;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let download = d.join("下载");
+    let name = |i: usize| format!("北辰计划_物料{i:04}.txt");
+    let bytes = |i: usize| format!("样本编号 {i} — Sift 可逆归档验收\r\n");
+    for i in 0..count {
+        fs::write(download.join(name(i)), bytes(i)).unwrap();
+    }
+    let nested = download.join("自建项目");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("package.json"), "{}").unwrap();
+    let clock = Instant::now();
+    start(&mut app, |c| c.read_content = false);
+    eprintln!("scale setup {count} {:?}", clock.elapsed());
+    let clock = Instant::now();
+    let scan = app.scan(0).unwrap();
+    assert_eq!(scan.folders, 1);
+    let ids: Vec<_> = scan
+        .items
+        .iter()
+        .filter(|i| !i.directory && i.state == State::Ready && i.group == "北辰计划")
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(ids.len(), count);
+    assert_eq!(fs::read_dir(&download).unwrap().count(), count + 1);
+    eprintln!("scale preview {count} {:?}", clock.elapsed());
+    let clock = Instant::now();
+    let report = app.commit(&ids, false).unwrap();
+    assert_eq!(report.done, count, "{:?}", report.issues.first());
+    eprintln!("scale commit {count} {:?}", clock.elapsed());
+    let clock = Instant::now();
+    let state = app.state().unwrap();
+    let undo: Vec<_> = state.entries.iter().map(|r| r.id.clone()).collect();
+    assert_eq!(undo.len(), count);
+    eprintln!("scale state {count} {:?}", clock.elapsed());
+    for i in 0..count {
+        let to = d.join(r"文档\项目资料\北辰计划").join(name(i));
+        assert_eq!(fs::read_to_string(&to).unwrap(), bytes(i));
+        assert!(!download.join(name(i)).exists());
+    }
+    let clock = Instant::now();
+    let result = app.undo(&undo).unwrap();
+    assert_eq!(result.done, count, "{:?}", result.issues.first());
+    eprintln!("scale undo {count} {:?}", clock.elapsed());
+    for i in 0..count {
+        assert_eq!(
+            fs::read_to_string(download.join(name(i))).unwrap(),
+            bytes(i)
+        )
+    }
+    assert_eq!(
+        fs::read_to_string(nested.join("package.json")).unwrap(),
+        "{}"
+    );
+    assert_eq!(
+        app.scan(0)
+            .unwrap()
+            .items
+            .iter()
+            .filter(|i| i.state == State::Held)
+            .count(),
+        count
+    );
+}
+
+#[test]
+fn bulk_evidence_keeps_exceptions_and_stale_holds_out() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let sample = d.join(r"下载\线性代数期末模拟试卷_答案.pdf");
+    fs::write(&sample, "fixture").unwrap();
+    let other = d.join(r"下载\我的备忘录.txt");
+    fs::write(&other, "retained").unwrap();
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.smart_names = true;
+        c.topics.push(lab::example(d));
+    });
+    let scan = app.scan(0).unwrap();
+    let excluded = scan.items.iter().find(|i| i.from == sample).unwrap();
+    assert!(
+        excluded.insight.conflict && excluded.state != State::Ready && !excluded.automatic,
+        "{excluded:?}"
+    );
+    let original = scan.items.into_iter().find(|i| i.from == other).unwrap();
+    let selection = [original.id];
+    app.keep(&selection, true).unwrap();
+    assert!(!app.commit(&selection, false).is_ok_and(|r| r.done > 0));
+    assert_eq!(fs::read_to_string(&other).unwrap(), "retained");
+}
+
+#[test]
+fn same_stem_in_separate_formats_is_a_pair_but_browser_copies_are_not() {
+    let files = [
+        r"C:\Temp\北辰计划.pdf",
+        r"C:\Temp\北辰计划.png",
+        r"C:\Temp\星河计划.pdf",
+        r"C:\Temp\星河计划(2).pdf",
+    ]
+    .map(Path::new);
+    let result = crate::recognition::bundles(files.iter().copied());
+    assert_eq!(result.len(), 2);
+    assert!(result.values().all(|s| s == "北辰计划"));
+}
+
+#[test]
+fn batch_stop_at_file_boundary_keeps_a_reversible_partial_result() {
+    use std::sync::atomic::Ordering;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let names = ["甲.txt", "乙.txt", "丙.txt", "丁.txt", "戊.txt"];
+    for name in names {
+        fs::write(d.join("下载").join(name), name).unwrap()
+    }
+    start(&mut app, |_| {});
+    let ids: Vec<_> = app
+        .scan(0)
+        .unwrap()
+        .items
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    let cancel = app.cancel.clone();
+    let mut ticks = Vec::new();
+    let report = app
+        .commit_with_progress(&ids, false, |p| {
+            ticks.push(p.processed);
+            if p.processed == 3 {
+                cancel.store(true, Ordering::Release);
+            }
+        })
+        .unwrap();
+    assert!(report.issues.is_empty());
+    assert_eq!((report.done, report.stopped), (3, 2));
+    assert_eq!(ticks, [0, 1, 2, 3]);
+    assert_eq!(fs::read_dir(d.join("下载")).unwrap().count(), 2);
+    let entries = app.state().unwrap().entries;
+    let undo: Vec<_> = entries.iter().map(|i| i.id.clone()).collect();
+    assert_eq!(undo.len(), 3);
+    let stop = app.cancel.clone();
+    let report = app
+        .undo_with_progress(&undo, |p| {
+            if p.processed == 1 {
+                stop.store(true, Ordering::Release)
+            }
+        })
+        .unwrap();
+    assert_eq!((report.done, report.stopped), (1, 2));
+    let rest: Vec<_> = app
+        .state()
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|i| i.status == "moved")
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(app.undo(&rest).unwrap().done, 2);
+    for name in names {
+        assert_eq!(fs::read_to_string(d.join("下载").join(name)).unwrap(), name)
+    }
+}
+
+#[test]
+fn forget_a_habit_scopes_the_cutoff_without_erasing_history_or_undo() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for project in ["北辰计划", "星河计划"] {
+        for suffix in ["清单", "预算"] {
+            let name = format!("{project}_{suffix}.txt");
+            fs::write(d.join("下载").join(&name), &name).unwrap();
+        }
+    }
+    start(&mut app, |_| {});
+    let ids: Vec<_> = app
+        .scan(0)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(app.commit(&ids, false).unwrap().done, 4);
+    let prefs = app.habits().unwrap();
+    assert_eq!(prefs.len(), 2);
+    let beichen = prefs.iter().find(|p| p.project == "北辰计划").unwrap();
+    assert_eq!(beichen.count, 2);
+    assert!(app.forget_habit("invented").is_err());
+    app.forget_habit(&beichen.id).unwrap();
+    drop(app);
+    let mut app = app_at(d);
+    assert_eq!(app.habits().unwrap()[0].project, "星河计划");
+    assert_eq!(app.habits().unwrap().len(), 1);
+    for project in ["北辰计划", "星河计划"] {
+        let name = format!("{project}_复盘.txt");
+        fs::write(d.join("下载").join(&name), &name).unwrap();
+    }
+    let scan = app.scan(0).unwrap();
+    assert!(scan
+        .items
+        .iter()
+        .all(|i| i.reason.contains("历史") == i.name.contains("星河") && !i.automatic));
+    let records = app.state().unwrap().entries;
+    assert_eq!(records.len(), 4);
+    assert_eq!(
+        app.undo(&records.iter().map(|r| r.id.clone()).collect::<Vec<_>>())
+            .unwrap()
+            .done,
+        4
+    );
+    assert!(app.habits().unwrap().is_empty());
+}
+
+#[test]
+fn additional_software_markers_added_after_scan_block_commit_and_restore() {
+    for marker in [
+        ".hg",
+        "go.work",
+        "build.gradle",
+        "pnpm-lock.yaml",
+        "electron.asar",
+        "unins000.dat",
+        "steam_api.dll",
+    ] {
+        let tmp = tempdir().unwrap();
+        let d = tmp.path();
+        let mut app = app_at(d);
+        let name = d.join(r"下载\北辰.txt");
+        fs::write(&name, b"keep").unwrap();
+        start(&mut app, |_| {});
+        let ids = app
+            .scan(0)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>();
+        fs::write(d.join("下载").join(marker), b"manifest").unwrap();
+        let report = app.commit(&ids, false).unwrap();
+        assert_eq!(report.done, 0, "{marker}");
+        assert_eq!(fs::read(&name).unwrap(), b"keep");
+    }
+}
+
+#[test]
+fn batch_still_rechecks_new_ancestor_markers_between_files() {
+    for protect_source in [true, false] {
+        let tmp = tempdir().unwrap();
+        let d = tmp.path();
+        let mut app = app_at(d);
+        let src = d.join("下载");
+        let receiver = d.join("文档");
+        for n in 0..9 {
+            fs::write(src.join(format!("星河计划_草图{n}.txt")), n.to_string()).unwrap();
+        }
+        start(&mut app, |_| {});
+        let ids = app
+            .scan(0)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.id)
+            .collect::<Vec<_>>();
+        let marker = if protect_source {
+            src.join("go.mod")
+        } else {
+            receiver.join("Cargo.toml")
+        };
+        let report = app
+            .commit_with_progress(&ids, false, |p| {
+                if p.processed == 3 {
+                    fs::write(&marker, "stop").unwrap();
+                }
+            })
+            .unwrap();
+        assert_eq!((report.done, report.issues.len()), (3, 6), "{report:?}");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "stop");
+        assert_eq!(app.state().unwrap().entries.len(), 3);
+    }
+}
+
+#[test]
+fn batch_guard_notices_new_marker_for_undo_and_allows_no_more() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for n in 0..7 {
+        fs::write(
+            d.join("下载").join(format!("星河计划_资料{n}.txt")),
+            n.to_string(),
+        )
+        .unwrap();
+    }
+    start(&mut app, |_| {});
+    let ids = app
+        .scan(0)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.id)
+        .collect::<Vec<_>>();
+    assert_eq!(app.commit(&ids, false).unwrap().done, 7);
+    let undo = app
+        .state()
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|i| i.id)
+        .collect::<Vec<_>>();
+    let report = app
+        .undo_with_progress(&undo, |p| {
+            if p.processed == 2 {
+                fs::create_dir(d.join("文档").join(".git")).unwrap()
+            }
+        })
+        .unwrap();
+    assert_eq!((report.done, report.issues.len()), (2, 5), "{report:?}");
+}
+
+fn fixture_book(parts: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+#[test]
+fn native_office_metadata_and_first_heading_beat_template_boilerplate() {
+    let examples = [
+        ("docx",fixture_book(&[("word/document.xml",r#"<w:document xmlns:w="w"><w:p><w:r><w:t>文档编号：2026-02</w:t></w:r></w:p><w:p><w:r><w:t>星河科技</w:t></w:r><w:r><w:t>2025年度报告</w:t></w:r></w:p></w:document>"#)]),"星河科技_2025_年度报告.docx"),
+        ("xlsx",fixture_book(&[("xl/worksheets/sheet1.xml",r#"<worksheet><sheetData><row><c t="inlineStr"><is><t>北辰计划_财务预算</t></is></c></row></sheetData></worksheet>"#)]),"北辰计划_财务预算.xlsx"),
+        ("xlsx",fixture_book(&[("xl/sharedStrings.xml","<sst><si><t>无关历史批注</t></si><si><t>北辰计划_年度预算</t></si></sst>"),("xl/worksheets/sheet1.xml",r#"<worksheet><sheetData><row><c t="s"><v>1</v></c></row></sheetData></worksheet>"#)]),"北辰计划_年度预算.xlsx"),
+        ("pptx",fixture_book(&[("ppt/slides/slide1.xml",r#"<p:sld xmlns:p="p" xmlns:a="a"><p:sp><a:p><a:r><a:t>预算 &amp; 成本 &#x5206;析</a:t></a:r></a:p></p:sp></p:sld>"#)]),"预算&成本分析.pptx"),
+        ("md",b"---\ntitle: \"Project Aurora / Release\"\ndate: 2026-01-01\n---\n# Project Aurora notes".to_vec(),"Project Aurora notes.md"),
+        ("md","---\ntitle: '星河计划_开题报告'\ntags: []\n---\n内容摘要".as_bytes().to_vec(),"星河计划_开题报告.md"),
+        ("tex",r"\documentclass{article}
+\title{北辰计划阶段总结}
+\begin{document}".as_bytes().to_vec(),"北辰计划阶段总结.tex"),
+        ("txt",std::iter::once(0xfeff).chain("项目验收报告".encode_utf16()).flat_map(u16::to_be_bytes).collect(),"项目验收报告.txt"),
+    ];
+    for (ext, bytes, expected) in examples {
+        let r = crate::reader::decode(ext, &bytes).unwrap_or_else(|e| panic!("{expected} {e:#}"));
+        let i = crate::recognition::analyze(
+            &Path::new("C:\\tests").join(format!("004.{ext}")),
+            Some(&r),
+        );
+        assert_eq!(i.suggestion, expected, "reading={r:?} {i:?}");
+    }
+}
+
+#[test]
+fn epub_metadata_only_no_chapter_extraction_or_external_reference() {
+    let xml =
+        r#"<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>"#;
+    let meta = r#"<package xmlns:dc="D"><metadata><dc:title>城市与森林</dc:title><dc:creator>示例作者</dc:creator></metadata></package>"#;
+    let book = fixture_book(&[
+        ("META-INF/container.xml", xml),
+        ("OPS/book.opf", meta),
+        ("OPS/page.xhtml", "<h1>无关章节标题</h1>"),
+    ]);
+    let r = crate::reader::decode("epub", &book).unwrap();
+    assert_eq!(r.text, "城市与森林");
+    let i = crate::recognition::analyze(Path::new(r"C:\tests\004.epub"), Some(&r));
+    assert_eq!(i.suggestion, "城市与森林.epub");
+    assert_eq!(i.topic, "阅读资料");
+    for bad in [
+        "../outside.opf",
+        "http://host.invalid/book.opf",
+        "OPS\\book.opf",
+        "C:/book.opf",
+    ] {
+        let broken = fixture_book(&[
+            ("META-INF/container.xml", &xml.replace("OPS/book.opf", bad)),
+            (bad, meta),
+        ]);
+        assert!(crate::reader::decode("epub", &broken).is_err());
+    }
+}
+
+#[test]
+fn evidence_scoped_to_actual_preview_destination_not_default_template() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for name in ["星河科技2024年度报告.pdf", "星河科技2025年度报告.pdf"] {
+        fs::write(d.join("下载").join(name), name).unwrap();
+    }
+    let config = Config::defaults(&app.places);
+    let recs = app.discover(config.clone()).unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].topic.folder, r"公司研究\星河科技");
+    let mut scan = app.trial(config.clone(), 0).unwrap();
+    scan.items[0].to = Some(d.join(r"文档\不同去向\年报.pdf"));
+    assert!(crate::recognition::discover(&scan.items, &config).is_empty());
+}
+
+#[test]
+fn keep_loose_companions_and_split_volumes_together() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let dls = d.join("下载");
+    let coupled = [
+        ("海风之夜.mp4", "海风之夜.zh-CN.srt"),
+        ("短剧.mkv", "短剧.ass"),
+        ("星汉.mp3", "星汉.lrc"),
+        ("专辑.flac", "专辑.cue"),
+        ("底片.cr2", "底片.xmp"),
+        ("照片.jpg", "照片.mov"),
+        ("创作.zip", "创作.z01"),
+        ("素材.rar", "素材.r00"),
+        ("原画.7z.003", "原画.7z.012"),
+        ("光盘.part222.rar", "光盘.part223.rar"),
+    ];
+    for (x, y) in coupled {
+        for n in [x, y] {
+            fs::write(dls.join(n), n).unwrap();
+        }
+    }
+    fs::write(dls.join("单独的照片.jpg"), b"single").unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    for (x, y) in coupled {
+        for n in [x, y] {
+            let item = scan.items.iter().find(|i| i.name == n).unwrap();
+            assert!(
+                matches!(item.state, State::Protected | State::Waiting) && !item.automatic,
+                "{n} {item:?}"
+            );
+        }
+    }
+    assert!(scan
+        .items
+        .iter()
+        .any(|i| i.name == "单独的照片.jpg" && i.state == State::Ready));
+    assert_eq!(scan.remaining, 1);
+    let id = scan
+        .items
+        .into_iter()
+        .find(|i| i.name == "单独的照片.jpg")
+        .unwrap()
+        .id;
+    fs::write(dls.join("单独的照片.xmp"), b"later").unwrap();
+    assert_eq!(app.commit(&[id], false).unwrap().done, 0);
+    assert!(dls.join("单独的照片.jpg").exists());
+}
+
+#[test]
+fn download_signal_cannot_break_a_preexisting_subtitle_set() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let dls = d.join("下载");
+    fs::write(dls.join("月球散步.srt"), b"sidecar").unwrap();
+    start(&mut app, |_| {});
+    let file = dls.join("月球散步.mp4");
+    let temp = dls.join("月球散步.mp4.crdownload");
+    let t = now();
+    fs::write(&temp, b"video").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(140));
+    fs::rename(&temp, &file).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    for i in 0..6 {
+        app.tick(t + i * 4400).unwrap();
+    }
+    assert!(file.is_file());
+    assert!(dls.join("月球散步.srt").is_file());
+    assert!(app.state().unwrap().entries.is_empty());
+}
+
+fn mp3_sample(title: &str) -> Vec<u8> {
+    let mut data = Vec::new();
+    for (id, value) in [("TIT2", title), ("TPE1", "青木乐团"), ("TALB", "北岸来信")] {
+        data.extend(id.as_bytes());
+        data.extend(((value.len() + 1) as u32).to_be_bytes());
+        data.extend([0, 0, 3]);
+        data.extend(value.as_bytes());
+    }
+    assert!(data.len() < 128);
+    let mut out = Vec::from(*b"ID3\x03\x00\x00\x00\x00\x00");
+    out.push(data.len() as u8);
+    out.extend(data);
+    out
+}
+fn flac_sample() -> Vec<u8> {
+    let mut tags = vec![0, 0, 0, 0, 3, 0, 0, 0];
+    for v in ["title=海上日落", "artist=青木乐团", "ALBUM=北岸来信"] {
+        tags.extend((v.len() as u32).to_le_bytes());
+        tags.extend(v.as_bytes())
+    }
+    let mut data = Vec::from(*b"fLaC");
+    data.extend([0x84, 0, 0, tags.len() as u8]);
+    data.extend(tags);
+    data
+}
+fn photo_sample(date: &str) -> Vec<u8> {
+    let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+    tiff.extend([1, 0, 0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+    tiff.extend([1, 0, 3, 0x90, 2, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0, 0, 0, 0]);
+    tiff.extend(date.as_bytes());
+    tiff.push(0);
+    let mut photo = vec![255, 216, 255, 225];
+    photo.extend(((tiff.len() + 8) as u16).to_be_bytes());
+    photo.extend(b"Exif\0\0");
+    photo.extend(tiff);
+    photo.extend([255, 217]);
+    photo
+}
+#[test]
+fn local_media_tags_need_their_own_consent_and_never_automate_a_new_path() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let dl = d.join("下载");
+    let photo = photo_sample("2025:10:08 09:33:11");
+    for (name, data) in [
+        ("001.mp3", mp3_sample("雨后散步")),
+        ("002.flac", flac_sample()),
+        ("IMG_2491.jpg", photo),
+    ] {
+        fs::write(dl.join(name), data).unwrap();
+    }
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.smart_names = true;
+    });
+    assert_eq!(app.scan(0).unwrap().remaining, 1);
+    let mut config = app.active.as_ref().unwrap().config.clone();
+    with_preferences(&mut config, serde_json::json!({"mediaTags":true}));
+    let trial = app.trial(config.clone(), 3).unwrap();
+    let track = trial.items.iter().find(|i| i.name == "001.mp3").unwrap();
+    assert_eq!(track.insight.suggestion, "青木乐团 - 雨后散步.mp3");
+    assert!(app
+        .scan(0)
+        .unwrap()
+        .items
+        .iter()
+        .all(|i| i.insight.title.is_empty()));
+    app.activate(config, &trial.token, &[true; 6]).unwrap();
+    let scan = app.scan(12).unwrap();
+    let expected = [
+        (
+            "001.mp3",
+            r"音乐\专辑\青木乐团\北岸来信\青木乐团 - 雨后散步.mp3",
+        ),
+        (
+            "002.flac",
+            r"音乐\专辑\青木乐团\北岸来信\青木乐团 - 海上日落.flac",
+        ),
+        (
+            "IMG_2491.jpg",
+            r"图片\拍摄照片\2025\10\2025-10-08_09-33-11.jpg",
+        ),
+    ];
+    for (name, dest) in expected {
+        let item = scan.items.iter().find(|i| i.name == name).unwrap();
+        assert_eq!(item.to, Some(d.join(dest)), "{item:?}");
+        assert!(!item.automatic && !item.group.is_empty());
+        assert!(dl.join(name).exists());
+    }
+    let ids = scan.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
+    assert_eq!(app.commit(&ids, false).unwrap().done, 3);
+    for (_, dest) in expected {
+        assert!(d.join(dest).is_file());
+    }
+    let undo = app
+        .state()
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|i| i.id)
+        .collect::<Vec<_>>();
+    assert_eq!(app.undo(&undo).unwrap().done, 3);
+    assert_eq!(
+        fs::read(dl.join("001.mp3")).unwrap(),
+        mp3_sample("雨后散步")
+    );
+}
+
+#[test]
+fn malformed_or_private_media_tags_are_not_advice() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let samples = [
+        ("001.mp3", mp3_sample("手机号码13800138000")),
+        ("002.mp3", mp3_sample("../../outside")),
+        ("003.mp3", b"ID3\x03\x00\x00\x7f\x7f\x7f\x7f".to_vec()),
+        ("IMG_9012.jpg", photo_sample("2025:02:29 08:00:00")),
+        ("IMG_9013.jpg", photo_sample("2024:12:15 52:00:00")),
+    ];
+    for (name, data) in samples {
+        fs::write(d.join("下载").join(name), data).unwrap();
+    }
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.smart_names = true;
+        with_preferences(c, serde_json::json!({"mediaTags":true}));
+    });
+    let scan = app.scan(10).unwrap();
+    for i in scan.items {
+        assert!(
+            i.insight.suggestion.is_empty() && i.group.is_empty(),
+            "{i:?}"
+        );
+    }
+}
+
+#[test]
+fn recheck_interruption_only_updates_the_log_when_one_original_is_located() {
+    for restore in [false, true] {
+        let tmp = tempdir().unwrap();
+        let d = tmp.path();
+        let mut app = app_at(d);
+        let src = d.join("下载\\原始记录.txt");
+        fs::write(&src, "original").unwrap();
+        start(&mut app, |_| {});
+        let i = app.scan(0).unwrap().items.remove(0);
+        let dest = i.to.unwrap();
+        assert_eq!(app.commit(&[i.id], false).unwrap().done, 1);
+        let mut rec = app.db.records(false).unwrap().remove(0);
+        let id = rec.entry.id.clone();
+        assert!(app.recheck(&id).is_err());
+        rec.entry.status = "prepared".into();
+        app.db.save(&rec).unwrap();
+        drop(app);
+        fs::write(&src, "unrelated").unwrap();
+        let mut app = app_at(d);
+        assert!(app.paused);
+        assert_eq!(app.recheck(&id).unwrap().status, "conflict");
+        assert_eq!(fs::read_to_string(&src).unwrap(), "unrelated");
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "original");
+        fs::rename(&src, d.join("无关.txt")).unwrap();
+        if restore {
+            fs::rename(&dest, &src).unwrap();
+        }
+        assert_eq!(
+            app.recheck(&id).unwrap().status,
+            if restore { "undone" } else { "moved" }
+        );
+        assert_eq!(dest.exists(), !restore);
+        assert_eq!(src.exists(), restore);
+        assert!(app.paused);
+        assert!(app.recheck(&id).is_err());
+        drop(app);
+        let mut app = app_at(d);
+        assert!(app.paused);
+        assert!(app.state().unwrap().notices.is_empty());
+        if !restore {
+            assert_eq!(app.undo(&[id]).unwrap().done, 1);
+        }
+        assert_eq!(fs::read_to_string(&src).unwrap(), "original");
+        assert_eq!(fs::read_to_string(d.join("无关.txt")).unwrap(), "unrelated");
+    }
+}
+
+#[test]
+fn extraction_warning_survives_refresh_rescan_and_restart() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    start(&mut app, |c| {
+        c.read_content = true;
+        c.keep_index = true;
+    });
+    let t = now();
+    for i in 0..8 {
+        fs::write(
+            d.join(format!("下载\\{i:03}.txt")),
+            format!("天枢工程第{i}期技术合同"),
+        )
+        .unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(240));
+    app.tick(t).unwrap();
+    app.tick(t + 15000).unwrap();
+    let check = |items: Vec<Item>| {
+        assert_eq!(items.len(), 8);
+        for i in items {
+            assert!(
+                i.insight.conflict
+                    && !i.automatic
+                    && i.insight.title.is_empty()
+                    && i.group.is_empty(),
+                "{i:?}"
+            );
+        }
+    };
+    check(app.state().unwrap().inbox);
+    app.refresh_inbox(24).unwrap();
+    check(app.state().unwrap().inbox);
+    check(app.scan(24).unwrap().items);
+    drop(app);
+    let mut app = app_at(d);
+    check(app.state().unwrap().inbox);
+    let scan = app.scan(24).unwrap();
+    assert_eq!(scan.remaining, 0);
+    check(scan.items);
+    assert!(app.state().unwrap().entries.is_empty());
+}
+
+#[test]
+fn hold_with_a_stale_selection_does_not_partially_change_preferences() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    fs::write(d.join("下载\\预览.txt"), "test").unwrap();
+    start(&mut app, |_| {});
+    let item = app.scan(0).unwrap().items.remove(0);
+    assert!(app.keep(&[item.id, "expired".into()], true).is_err());
+    assert!(app.db.holds().unwrap().is_empty());
+    assert_ne!(app.scan(0).unwrap().items[0].state, State::Held);
+}
+
+#[test]
+fn failed_final_journal_write_stops_the_batch_and_reconciles_after_restart() {
+    for undo in [false, true] {
+        let tmp = tempdir().unwrap();
+        let d = tmp.path();
+        let mut app = app_at(d);
+        for n in 0..4 {
+            fs::write(
+                d.join(format!("下载\\记录{n}.txt")),
+                format!("original {n}"),
+            )
+            .unwrap();
+        }
+        start(&mut app, |c| {
+            c.read_content = false;
+        });
+        let ids: Vec<_> = app
+            .scan(0)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        let ids = if undo {
+            assert_eq!(app.commit(&ids, false).unwrap().done, 4);
+            app.state()
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|e| e.id)
+                .collect()
+        } else {
+            ids
+        };
+        let fixture = rusqlite::Connection::open(d.join("lab.db")).unwrap();
+        let status = if undo { "undone" } else { "moved" };
+        fixture.execute_batch(&format!("CREATE TRIGGER fail_finish BEFORE UPDATE ON journal WHEN NEW.status='{status}' BEGIN SELECT RAISE(ABORT,'simulated full disk'); END;")).unwrap();
+        let report = if undo {
+            app.undo(&ids)
+        } else {
+            app.commit(&ids, false)
+        }
+        .unwrap();
+        assert_eq!(report.stopped, 3, "{:?}", report.issues);
+        assert!(app.paused);
+        assert_eq!(app.db.records(true).unwrap().len(), 1);
+        assert_eq!(
+            fs::read_dir(d.join("下载")).unwrap().count(),
+            if undo { 1 } else { 3 }
+        );
+        fixture.execute_batch("DROP TRIGGER fail_finish").unwrap();
+        drop(fixture);
+        drop(app);
+        let app = app_at(d);
+        assert!(app.paused);
+        assert!(app.db.records(true).unwrap().is_empty());
+        assert_eq!(
+            app.state()
+                .unwrap()
+                .entries
+                .iter()
+                .filter(|e| e.status == status)
+                .count(),
+            1
+        );
+        for n in 0..4 {
+            let name = format!("记录{n}.txt");
+            let old = d.join("下载").join(&name);
+            let new = d.join(r"文档\来自下载").join(&name);
+            assert_ne!(old.exists(), new.exists());
+            assert_eq!(
+                fs::read_to_string(if old.exists() { old } else { new }).unwrap(),
+                format!("original {n}")
+            );
+        }
+    }
+}
+
+#[test]
+fn topic_corpus_covers_names_titles_and_negative_controls() {
+    let mut failures = vec![];
+    let mut counted = [0; 3];
+    for row in include_str!("../fixtures/topics.tsv")
+        .lines()
+        .filter(|r| !r.starts_with('#'))
+    {
+        let mut fields = row.split('\t');
+        let expected = fields.next().unwrap();
+        let name = fields.next().unwrap();
+        let reading = fields.next().map(|line| crate::reader::Reading {
+            text: line.to_owned(),
+            source: "合成标题".into(),
+            uncertain: false,
+            tone: String::new(),
+        });
+        assert!(fields.next().is_none());
+        let got = crate::recognition::analyze(Path::new(name), reading.as_ref());
+        let yes = match expected {
+            "-" => {
+                counted[0] += 1;
+                got.topic.is_empty() && !got.conflict
+            }
+            "!" => {
+                counted[1] += 1;
+                got.conflict && got.suggestion.is_empty()
+            }
+            label => {
+                counted[2] += 1;
+                !got.conflict && got.topic == label
+            }
+        };
+        if !yes {
+            failures.push(format!(
+                "{name} → {} ({}, conflict={}) expected {expected}",
+                got.topic, got.evidence, got.conflict
+            ));
+        }
+    }
+    assert_eq!(counted, [32, 8, 80]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

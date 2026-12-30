@@ -160,53 +160,55 @@ pub fn download_temp(n: &str) -> bool {
     .iter()
     .any(|v| s.ends_with(v))
 }
+// Use the same fixed-name markers at selection, preview, move and undo.
+const PROJECT_NAMES: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "package.json",
+    "cargo.toml",
+    "go.mod",
+    "go.work",
+    "pyproject.toml",
+    "pom.xml",
+    "cmakelists.txt",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "package-lock.json",
+    "build.gradle",
+    "project.godot",
+    "node_modules",
+    "unityplayer.dll",
+    "steam_api64.dll",
+    "steam_api.dll",
+    "projectsettings",
+    "unins000.dat",
+    "electron.asar",
+    "gameinfo.txt",
+    "manifest.vdf",
+    "gradlew",
+    ".venv",
+    "venv",
+    "composer.json",
+    "gemfile",
+];
 pub fn project_marker(n: &str) -> bool {
     let x = n.to_ascii_lowercase();
-    matches!(
-        x.as_str(),
-        ".git"
-            | ".hg"
-            | ".svn"
-            | "package.json"
-            | "cargo.toml"
-            | "go.mod"
-            | "go.work"
-            | "pyproject.toml"
-            | "pom.xml"
-            | "cmakelists.txt"
-            | "pnpm-lock.yaml"
-            | "yarn.lock"
-            | "package-lock.json"
-            | "build.gradle"
-            | "project.godot"
-            | "node_modules"
-            | "unityplayer.dll"
-            | "steam_api64.dll"
-            | "steam_api.dll"
-            | "projectsettings"
-            | "unins000.dat"
-            | "electron.asar"
-            | "gameinfo.txt"
-            | "manifest.vdf"
-            | "gradlew"
-            | ".venv"
-            | "venv"
-            | "composer.json"
-            | "gemfile"
-    ) || [
-        ".sln",
-        ".csproj",
-        ".vcxproj",
-        ".uproject",
-        ".xcodeproj",
-        ".unity",
-        ".blend",
-        ".prproj",
-        ".aep",
-        ".slnx",
-    ]
-    .iter()
-    .any(|s| x.ends_with(s))
+    PROJECT_NAMES.contains(&x.as_str())
+        || [
+            ".sln",
+            ".csproj",
+            ".vcxproj",
+            ".uproject",
+            ".xcodeproj",
+            ".unity",
+            ".blend",
+            ".prproj",
+            ".aep",
+            ".slnx",
+        ]
+        .iter()
+        .any(|s| x.ends_with(s))
 }
 fn protect_component(n: &str) -> bool {
     matches!(
@@ -233,6 +235,88 @@ fn protect_component(n: &str) -> bool {
             | ".ssh"
             | ".gnupg"
     ) || n.to_ascii_lowercase().starts_with("onedrive - ")
+}
+fn volume_suffix(low: &str) -> bool {
+    let Some((base, ext)) = low.rsplit_once('.') else {
+        return false;
+    };
+    let digits = |s: &str| (2..=5).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_digit());
+    if (ext.starts_with(['r', 'z']) && digits(&ext[1..]))
+        || (digits(ext)
+            && ext.len() >= 3
+            && ([".rar", ".zip", ".7z", ".tar", ".gz", ".iso", ".xz"]
+                .iter()
+                .any(|s| base.ends_with(s))
+                || matches!(ext, "001" | "002")))
+    {
+        return true;
+    }
+    matches!(ext, "rar" | "zip" | "7z")
+        && base.rsplit_once(".part").is_some_and(|(_, index)| {
+            !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit())
+        })
+}
+/// Probe matching names on this level only. Avoid recursive walks, opening
+/// sidecars or following links. A missing or incomplete listing is not consent.
+pub fn has_companion(p: &Path) -> bool {
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE,
+    };
+    let ext = extension(p);
+    let candidates: &[&str] = match ext.as_str() {
+        "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" | "flv" | "wmv" | "mpeg" | "mpg" | "mts"
+        | "m2ts" | "3gp" => &[
+            "srt", "ass", "ssa", "vtt", "sub", "idx", "sup", "lrc", "nfo", "heic", "heif", "jpg",
+            "jpeg", "aae",
+        ],
+        "mp3" | "flac" | "ogg" | "m4a" | "wav" | "ape" | "wma" | "aac" | "opus" | "aiff"
+        | "alac" => &["lrc", "krc", "cue", "srt", "vtt", "m3u", "m3u8"],
+        "jpg" | "jpeg" | "dng" | "raw" | "cr2" | "nef" | "heic" | "heif" | "tif" | "tiff"
+        | "png" | "psd" | "webp" | "avif" | "gif" => &["xmp", "aae", "pp3", "dop", "mov", "thm"],
+        "zip" => &["z01", "z00", "001"],
+        "rar" => &["r00", "r01", "001", "rev"],
+        "7z" | "iso" | "tar" | "gz" => &["001", "002", "cue"],
+        _ => return false,
+    };
+    let Some(stem) = p.file_stem().and_then(|v| v.to_str()) else {
+        return true;
+    };
+    if stem.contains(['*', '?']) {
+        return true;
+    }
+    let pattern = p.with_file_name(format!("{stem}.*"));
+    let wide: Vec<u16> = pattern.as_os_str().encode_wide().chain([0]).collect();
+    let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+    // FindFirstFileW writes a single WIN32_FIND_DATAW, using our terminated name.
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), &mut data) };
+    if handle == INVALID_HANDLE_VALUE {
+        return io::Error::last_os_error().raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32);
+    }
+    let mut protected = true;
+    for _ in 0..128 {
+        let len = data
+            .cFileName
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(data.cFileName.len());
+        let name = String::from_utf16_lossy(&data.cFileName[..len]);
+        let lower = name.to_ascii_lowercase();
+        if lower
+            .rsplit_once('.')
+            .is_some_and(|(_, suffix)| candidates.contains(&suffix))
+        {
+            break;
+        }
+        if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+            protected =
+                io::Error::last_os_error().raw_os_error() != Some(ERROR_NO_MORE_FILES as i32);
+            break;
+        }
+    }
+    unsafe {
+        FindClose(handle);
+    }
+    protected
 }
 pub fn dangerous_file(p: &Path) -> bool {
     let name = label(p);
@@ -284,6 +368,18 @@ pub fn dangerous_file(p: &Path) -> bool {
                 | "cfg"
                 | "cue"
                 | "srt"
+                | "vtt"
+                | "ssa"
+                | "idx"
+                | "sup"
+                | "lrc"
+                | "krc"
+                | "xmp"
+                | "aae"
+                | "pp3"
+                | "dop"
+                | "thm"
+                | "rev"
                 | "sub"
                 | "ass"
                 | "m3u"
@@ -301,10 +397,7 @@ pub fn dangerous_file(p: &Path) -> bool {
                     .as_str(),
                 "pdf" | "doc" | "docx" | "jpg" | "jpeg" | "txt" | "png" | "xlsx"
             ))
-        || low.contains(".part0")
-        || low.contains(".part1")
-        || low.ends_with(".001")
-        || low.ends_with(".002")
+        || volume_suffix(&low)
 }
 fn path_rules(p: &Path) -> Result<()> {
     ensure!(
@@ -389,30 +482,127 @@ pub fn folders(p: &Path, allow_missing: bool) -> Result<(Vec<Binding>, Vec<PathB
     }
     Ok((bound, missing))
 }
+fn project_at(dir: &Path) -> bool {
+    let mut wide = Vec::with_capacity(300);
+    wide.extend(dir.as_os_str().encode_wide());
+    wide.push(92);
+    let len = wide.len();
+    for name in PROJECT_NAMES {
+        wide.truncate(len);
+        wide.extend(name.encode_utf16());
+        wide.push(0);
+        if wide.len() >= 260 {
+            if fs::symlink_metadata(dir.join(name)).is_ok() {
+                return true;
+            }
+            continue;
+        }
+        // The query takes only a NUL-terminated path and never reads the file.
+        if unsafe { GetFileAttributesW(wide.as_ptr()) } != INVALID_FILE_ATTRIBUTES {
+            return true;
+        }
+    }
+    false
+}
 pub fn has_project_ancestor(p: &Path) -> bool {
     p.ancestors()
         .take_while(|d| d.parent().is_some())
-        .any(|dir| {
-            [
-                ".git",
-                ".svn",
-                "node_modules",
-                "Cargo.toml",
-                "package.json",
-                "pyproject.toml",
-                "go.mod",
-                "CMakeLists.txt",
-                "project.godot",
-                "UnityPlayer.dll",
-                "steam_api64.dll",
-                "ProjectSettings",
-                "pom.xml",
-                ".venv",
-                "composer.json",
-            ]
-            .iter()
-            .any(|n| fs::symlink_metadata(dir.join(n)).is_ok())
+        .any(project_at)
+}
+
+// A batch checks the two changing leaf directories afresh for every file.
+// For a shared ancestor, Windows can tell us if *any* name changed. The
+// notification carries no names. Pin the directory, arm before probing, and
+// re-probe on every signal, API error, or timeout. Nothing outlives the batch.
+struct QuietAncestor {
+    _pin: File,
+    notification: windows_sys::Win32::Foundation::HANDLE,
+    since: std::time::Instant,
+}
+impl Drop for QuietAncestor {
+    fn drop(&mut self) {
+        // Created by FindFirstChangeNotificationW, owned only by this guard.
+        unsafe {
+            FindCloseChangeNotification(self.notification);
+        }
+    }
+}
+impl QuietAncestor {
+    fn begin(dir: &Path) -> Option<Self> {
+        let pin = open(
+            dir,
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        )
+        .ok()?;
+        if !info(&pin).ok()?.directory {
+            return None;
+        }
+        let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        // Watch this directory only; no recursive observation or event stream.
+        let notification = unsafe {
+            FindFirstChangeNotificationW(
+                wide.as_ptr(),
+                0,
+                FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_FILE_NAME,
+            )
+        };
+        if notification == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+            || notification.is_null()
+        {
+            return None;
+        }
+        Some(Self {
+            _pin: pin,
+            notification,
+            since: std::time::Instant::now(),
         })
+    }
+    fn unchanged(&self) -> bool {
+        self.since.elapsed() < std::time::Duration::from_millis(500)
+            && unsafe {
+                windows_sys::Win32::System::Threading::WaitForSingleObject(self.notification, 0)
+            } == windows_sys::Win32::Foundation::WAIT_TIMEOUT
+    }
+}
+#[derive(Default)]
+pub(crate) struct BatchChecks {
+    enabled: bool,
+    clean: HashMap<PathBuf, QuietAncestor>,
+}
+impl BatchChecks {
+    pub fn for_count(count: usize) -> Self {
+        Self {
+            enabled: count >= 4,
+            ..Self::default()
+        }
+    }
+    pub fn has_project(&mut self, p: &Path, checked: Option<&Path>) -> bool {
+        for dir in p.ancestors().take_while(|d| d.parent().is_some()) {
+            if checked.is_some_and(|other| other.starts_with(dir)) {
+                break;
+            }
+            if self.enabled && dir != p {
+                if self.clean.get(dir).is_some_and(QuietAncestor::unchanged) {
+                    continue;
+                }
+                self.clean.remove(dir);
+                if self.clean.len() < 96 {
+                    if let Some(watch) = QuietAncestor::begin(dir) {
+                        if project_at(dir) {
+                            return true;
+                        }
+                        self.clean.insert(dir.to_owned(), watch);
+                        continue;
+                    }
+                }
+            }
+            if project_at(dir) {
+                return true;
+            }
+        }
+        false
+    }
 }
 pub fn bindings(c: &Config, lab: Option<&Path>) -> Result<HashMap<String, Binding>> {
     c.validate_shape()?;
@@ -517,11 +707,14 @@ pub fn check_binding(b: &Binding) -> Result<()> {
     Ok(())
 }
 pub fn verify_root(a: &Active, p: &Path) -> Result<()> {
+    verify_batch_root(a, p, &mut BatchChecks::default())
+}
+pub(crate) fn verify_batch_root(a: &Active, p: &Path, checks: &mut BatchChecks) -> Result<()> {
     folders(p, false)?;
     let b = a.roots.get(&key(p)).context("目录没有获得授权")?;
     check_binding(b)?;
     ensure!(
-        !a.config.blocked(p) && !has_project_ancestor(p),
+        !a.config.blocked(p) && !checks.has_project(p, None),
         "受保护的工程或排除目录"
     );
     Ok(())

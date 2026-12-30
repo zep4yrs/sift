@@ -4,7 +4,19 @@ Sift is a local file organizer for Windows x64. It can read a title from a scan,
 
 [Get Sift](https://github.com/zep4yrs/sift/releases/latest) · [CNB downloads](https://cnb.cool/feng-qiao/sift/-/releases) · [Try the walkthrough](https://work.feng-qiao.top/en/works/sift) · [中文](README.md)
 
-![Sift showing the six file types and a renamed exam paper](docs/screens/10-auto.png)
+![The ring previews a collection, its size, most recent file and location](docs/screens/56-orbit-inspect.png)
+
+## What's new in 1.0
+
+Hover over a colored section of the ring to see its file count, total size, formats and most recent destination. Open a collection or press Ctrl+K to search by old or new name, title, date, source, destination, size or indexed cover color. Chinese search phrases can combine filters and exclusions.
+
+Recognize document headings in a pausable background queue. Group a company's reports by year, keeping summaries and corrections distinct. Sift can suggest a destination after two consistent manual filings from the same source, project and format. You can forget a suggestion or undo its examples. Media tags, automatic background recognition and a persistent title index have separate controls.
+
+Review duplicate candidates without deleting anything. Pause a batch after its current file, inspect the completed subset and undo it. Sidecars, multi-volume archives and likely extraction bursts stay together. After an interruption, Sift checks file identities before updating history and pauses on ambiguous results.
+
+To upgrade from 0.1.1, quit the previous app from the tray. Profiles retain their settings, draft, holds and undo history. New indexing, learning, automatic recognition and media permissions stay off until enabled.
+
+[Search](docs/screens/45-search.png) · [160 collections](docs/screens/50-all-groups.png) · [Duplicate check](docs/screens/48-twins.png) · [Release notes and downloads](https://github.com/zep4yrs/sift/releases/tag/v1.0.0)
 
 ## Try it safely
 

@@ -6,19 +6,21 @@ import {
   call,
   frame,
   subscribe,
+  subscribeIndex,
   errText,
   readable,
-  basename,
+  subscribeBatch,
+  type BatchProgress,
   dirname,
   batchKey,
   type Snapshot,
-  type Kind,
   type Config,
   type Item,
   type Report,
   type Topic,
 } from './api'
-import { Titlebar, ArrowRight, IconBtn, KindIcon, Overlay, Undo2, X, type Page, type Task } from './ui'
+import { Titlebar, ArrowRight, IconBtn, Overlay, Undo2, X, type Page, type Task } from './ui'
+import { BatchList } from './Batch'
 import { Ring } from './Ring'
 import { Home } from './Home'
 import { Setup } from './Setup'
@@ -38,6 +40,8 @@ function App() {
   const [page, setPage] = useState<Page>('home')
   const [scope, setScope] = useState<string>()
   const [dialog, show] = useState<DialogState | null>(null)
+  const [batch, setBatch] = useState<BatchProgress | null>(null)
+  const [stopping, setStopping] = useState(false)
   const [busy, setBusy] = useState('')
   const [toast, say] = useState('')
   const [wizard, setWizard] = useState<{ step: number; config: Config; topic?: Topic }>()
@@ -61,7 +65,11 @@ function App() {
   const task: Task = async (label, work, finished) => {
     if (processing.current) return
     processing.current = true
-    if (label) setBusy(label)
+    if (label) {
+      clearTimeout(timer.current)
+      say('')
+      setBusy(label)
+    }
     try {
       const result = await work()
       finished?.(result)
@@ -72,6 +80,8 @@ function App() {
       else show({ kind: 'error', message })
     } finally {
       setBusy('')
+      setBatch(null)
+      setStopping(false)
       processing.current = false
     }
   }
@@ -79,7 +89,25 @@ function App() {
     const error = (e: unknown) => setFatal(errText(e))
     void refresh().catch(error)
     let stop: (() => void) | undefined
+    let stopIndex: (() => void) | undefined
     let alive = true
+    let stopBatch: (() => void) | undefined
+    void subscribeBatch((value) => {
+      if (alive && processing.current) setBatch(value)
+    })
+      .then((fn) => {
+        if (alive) stopBatch = fn
+        else fn()
+      })
+      .catch(() => {})
+    void subscribeIndex((indexing) => {
+      if (alive) setState((old) => (old ? { ...old, indexing } : old))
+    })
+      .then((fn) => {
+        if (alive) stopIndex = fn
+        else fn()
+      })
+      .catch(() => {})
     void subscribe(() => {
       if (alive) void refresh().catch((e) => notify(errText(e)))
     })
@@ -95,6 +123,8 @@ function App() {
     return () => {
       alive = false
       stop?.()
+      stopIndex?.()
+      stopBatch?.()
       document.removeEventListener('visibilitychange', focus)
     }
   }, [])
@@ -195,7 +225,7 @@ function App() {
     )
   const app = { s, go, task, notify, refresh }
   const history = (filter?: string) => go('history', filter)
-  const review = (filter?: Kind | 'folders') => go('review', filter)
+  const review = (filter?: string) => go('review', filter)
   const undo = (ids: string[]) => show({ kind: 'undo', ids })
   const teach = (t: Topic) => setup(4, s.config, t)
   const approve = (rows: Item[], dir: boolean, after: () => Promise<void>) =>
@@ -213,6 +243,7 @@ function App() {
     if (!confirm || !(confirm.kind === 'commit' || confirm.kind === 'undo')) return
     const action = confirm.kind === 'undo' ? '恢复' : '归档'
     show(null)
+    setBatch({ processed: 0, total: confirm.ids.length, done: 0 })
     await task(
       '正在核验并' + action,
       async () => {
@@ -225,7 +256,7 @@ function App() {
         return report
       },
       (report) => {
-        if (report.issues.length) show({ kind: 'report', action, report })
+        if (report.issues.length || report.stopped) show({ kind: 'report', action, report })
         else {
           notify('已' + action + ' ' + report.done + ' 项')
           if (confirm.kind === 'commit') go('home')
@@ -287,7 +318,30 @@ function App() {
         <div className="progress-veil" role="status">
           <div className="busy">
             <span className="load-orbit" />
-            <strong>{busy}</strong>
+            {batch && batch.total > 1 ? (
+              <div className="batch-progress">
+                <strong>
+                  {stopping ? '正在完成当前文件' : batch.processed === batch.total ? '正在更新清单' : busy}
+                </strong>
+                <span>
+                  {batch.processed.toLocaleString()} / {batch.total.toLocaleString()}
+                </span>
+                <progress max={batch.total} value={batch.processed} />
+                <small>已完成 {batch.done.toLocaleString()} 项 · 可在整理历史中逐项撤销</small>
+                <button
+                  className="plain"
+                  disabled={stopping || batch.processed === batch.total}
+                  onClick={() => {
+                    setStopping(true)
+                    void call('cancel').catch(() => setStopping(false))
+                  }}
+                >
+                  处理完当前文件后停止
+                </button>
+              </div>
+            ) : (
+              <strong>{busy}</strong>
+            )}
             {busy.match(/只读|识别|检查目录本层|核验 GLM/) && (
               <button className="plain" onClick={() => call('cancel')}>
                 取消
@@ -315,12 +369,21 @@ function App() {
       )}
       {dialog?.kind === 'report' && (
         <Overlay title={'已' + dialog.action + ' ' + dialog.report.done + ' 项'} close={() => show(null)}>
-          <p className="dialog-copy">{dialog.report.issues.length} 项需要复核。请检查原位置与去向。</p>
-          <ul className="issues">
-            {dialog.report.issues.map((e, i) => (
-              <li key={i}>{e}</li>
-            ))}
-          </ul>
+          {dialog.report.stopped > 0 && (
+            <p className="dialog-copy stop-copy">
+              已按你的要求停止。还有 {dialog.report.stopped} 项尚未处理，文件仍在操作前的位置。
+            </p>
+          )}
+          {!!dialog.report.issues.length && (
+            <>
+              <p className="dialog-copy">{dialog.report.issues.length} 项需要复核。请检查原位置与去向。</p>
+              <ul className="issues">
+                {dialog.report.issues.map((e, i) => (
+                  <li key={i}>{e}</li>
+                ))}
+              </ul>
+            </>
+          )}
           <div className="actions">
             <button
               className="secondary"
@@ -357,26 +420,22 @@ function App() {
               </span>
             </div>
           )}
-          <div className="summary-list">
-            {dialog.rows.map((i) => (
-              <div key={i.id}>
-                <KindIcon kind={i.kind} folder={i.directory} size={20} />
-                <div className="info-lines">
-                  <strong title={i.from}>{i.name}</strong>
-                  <small title={i.to ?? ''}>→ {i.to ? readable(i.to, s) : '保持原位'}</small>
-                </div>
+          <BatchList
+            s={s}
+            label="归档"
+            plan={dialog}
+            proceed={(disabled) => (
+              <div className="actions">
+                <button className="secondary" onClick={() => show(null)}>
+                  取消
+                </button>
+                <button className="primary" disabled={disabled} onClick={apply}>
+                  确认移动
+                  <ArrowRight size={16} />
+                </button>
               </div>
-            ))}
-          </div>
-          <div className="actions">
-            <button className="secondary" onClick={() => show(null)}>
-              取消
-            </button>
-            <button className="primary" onClick={apply}>
-              确认移动
-              <ArrowRight size={16} />
-            </button>
-          </div>
+            )}
+          />
         </Overlay>
       )}
       {dialog?.kind === 'undo' && (
@@ -384,28 +443,22 @@ function App() {
           <p className="dialog-copy">
             逐项恢复到原名、原位置。已编辑、被替换或原名被占用的文件会留在原位，并列出原因。恢复的文件不会再次被自动送走。
           </p>
-          <div className="summary-list">
-            {s.entries
-              .filter((e) => dialog.ids.includes(e.id))
-              .map((e) => (
-                <div key={e.id}>
-                  <KindIcon kind={e.kind} folder={e.directory} size={19} />
-                  <div className="info-lines">
-                    <strong>{basename(e.destination)}</strong>
-                    <small>→ {readable(e.source, s)}</small>
-                  </div>
-                </div>
-              ))}
-          </div>
-          <div className="actions">
-            <button className="secondary" onClick={() => show(null)}>
-              取消
-            </button>
-            <button className="primary" onClick={apply}>
-              <Undo2 size={16} />
-              确认撤销
-            </button>
-          </div>
+          <BatchList
+            s={s}
+            label="撤销"
+            plan={dialog}
+            proceed={(disabled) => (
+              <div className="actions">
+                <button className="secondary" onClick={() => show(null)}>
+                  取消
+                </button>
+                <button className="primary" disabled={disabled} onClick={apply}>
+                  <Undo2 size={16} />
+                  确认撤销
+                </button>
+              </div>
+            )}
+          />
         </Overlay>
       )}
     </div>

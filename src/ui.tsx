@@ -137,10 +137,10 @@ export function Switch({
     </button>
   )
 }
-export function Checkmark({ on }: { on: boolean }) {
+export function Checkmark({ on, partial = false }: { on: boolean; partial?: boolean }) {
   return (
-    <span aria-hidden="true" className={'checkmark ' + (on ? 'selected' : '')}>
-      {on && <Check size={13} strokeWidth={3} />}
+    <span aria-hidden="true" className={'checkmark ' + (on || partial ? 'selected' : '')}>
+      {on ? <Check size={13} strokeWidth={3} /> : partial ? <Minus size={13} strokeWidth={3} /> : null}
     </span>
   )
 }

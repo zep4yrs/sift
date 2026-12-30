@@ -9,6 +9,14 @@
 - [BAAI BGE-small-zh-v1.5](https://huggingface.co/BAAI/bge-small-zh-v1.5) 使用 [Xenova Q8 ONNX 转换版](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781)，约 24.01 MB，采用 MIT 许可。用于短中文标题分类和与用户确认过的样例比较。内置示例涵盖课程、票据、求职、会议、合同、竞赛、出行、项目、身份和阅读资料。语义相似只会产生建议。默认在闲置约一分钟后释放模型会话。
 - 常规标题识别每个文件限 24 MiB，纯文本仅读取前 32 KiB。PDF 最多检查前三页，读到可用文字就停止。图片先检查像素数，再缩小到最长边约 2050 像素。建议人工核对手写、倾斜、多栏、图表和字号过小的内容。
 
+## 批量识别和本机索引
+
+存量识别队列一次处理一个文件。开始识别和写回结果前分别核对来源、文件身份、大小及修改时间。可以在圆环查看进度，暂停、停止或稍后补读。不会通过扫描触发大型视觉模型。压缩包、安装程序、疑似解压文件、保留项、同名配套文件和未知目录跳过内容识别。
+
+对于带结构的文件，优先读取可用的标题、首张表的有效单元格、演示文稿首页或 EPUB 书名。另行授权后，MP3、FLAC 和 JPEG 可以读取开头最多 512 KiB 的音乐标签或原始拍摄日期，不读取定位信息作为分类依据。封面主色来自缩小后的图像，只用于查找。
+
+允许保留本机标题索引后，拾序会在当前用户的 SQLite 数据库中保存有效标题、文件身份和主色等索引信息。设置中可以单独清除索引。历史学习只参考仍有效的手动归档，按项目、来源与格式统计。它不训练模型，不会增加自动归档权限。
+
 ## 可选 GLM-OCR 标题复核
 
 [GLM-OCR 模型](https://huggingface.co/zai-org/GLM-OCR) 的模型卡标明 MIT 许可。拾序使用 [ggml-org 的 Q8_0 转换版](https://huggingface.co/ggml-org/GLM-OCR-GGUF/tree/65a42de1148dbed2297e922b5dbc7d9b70c36578) 和 [llama.cpp b13793](https://github.com/ggml-org/llama.cpp/releases/tag/b13793) 的 Windows x64 CPU 库。模型和投影器合计约 1.43 GB。完整可选包约 1.47 GB。另附 llama.cpp 与 LLVM OpenMP 的许可。

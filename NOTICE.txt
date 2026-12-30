@@ -16,7 +16,7 @@ THIRD-PARTY.txt, MODELS.md and the accompanying upstream notices.
 
 Corresponding source for this release, including scripts/vision.cpp
 and the packaging and build scripts, is available at
-https://github.com/zep4yrs/sift/tree/v0.1.1
+https://github.com/zep4yrs/sift/tree/v1.0.0
 https://cnb.cool/feng-qiao/sift
 
 The software license does not confer endorsement by the author.

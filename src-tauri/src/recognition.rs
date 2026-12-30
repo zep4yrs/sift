@@ -105,6 +105,21 @@ static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
 static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)([0-9][ -]?){10,}|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:手机号|银行卡号|身份证号|密码|密钥|password)\s*[:：]").unwrap()
 });
+pub(crate) fn tag_component(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().count() <= 48
+        && s.chars().any(char::is_alphabetic)
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        && !PRIVATE.is_match(s)
+        && !BAD.is_match(s)
+        && valid_part(s).is_ok()
+        && !matches!(
+            s.to_ascii_lowercase().as_str(),
+            "unknown" | "unknown artist" | "unknown album" | "未知歌手" | "未知专辑" | "未知艺术家"
+        )
+}
 pub fn opaque_name(p: &Path) -> bool {
     generic_name(p)
         || p.file_stem()
@@ -188,6 +203,9 @@ fn metadata_line(text: &str) -> bool {
     }
     false
 }
+pub(crate) fn indexable(s: &str) -> bool {
+    useful_title(s) && !PRIVATE.is_match(s)
+}
 pub fn useful_title(s: &str) -> bool {
     let n = s.chars().count();
     (4..=72).contains(&n)
@@ -252,7 +270,14 @@ pub fn analyze(path: &Path, reading: Option<&Reading>) -> Insight {
         return out;
     }
     let mut extra = String::new();
+    let mut following = String::new();
     if let Some(r) = reading {
+        out.tone = r.tone.clone();
+        if r.text.trim().is_empty() {
+            out.origin = format!("{} · 未读到清晰标题", r.source);
+        }
+    }
+    if let Some(r) = reading.filter(|r| !r.text.trim().is_empty()) {
         let mut lines = r.text.lines().map(normalize).filter(|l| !l.is_empty());
         out.title = lines
             .by_ref()
@@ -261,7 +286,9 @@ pub fn analyze(path: &Path, reading: Option<&Reading>) -> Insight {
             .unwrap_or_default();
         out.origin = r.source.clone();
         out.uncertain = r.uncertain;
-        extra = lines.take(2).collect::<Vec<_>>().join(" ");
+        let tail: Vec<_> = lines.take(2).collect();
+        following = tail.first().cloned().unwrap_or_default();
+        extra = tail.join(" ");
         if !useful_title(&out.title) {
             out.conflict = true;
         }
@@ -278,6 +305,11 @@ pub fn analyze(path: &Path, reading: Option<&Reading>) -> Insight {
             }
         }
     }
+    if extension(path) == "epub" && !out.title.is_empty() && !out.conflict {
+        out.topic = "阅读资料".into();
+        out.evidence = "EPUB 内置书名".into();
+        return out;
+    }
     let filename = if opaque_name(path) {
         String::new()
     } else {
@@ -285,7 +317,17 @@ pub fn analyze(path: &Path, reading: Option<&Reading>) -> Insight {
     };
     let title = format!("{} {}", filename, out.title);
     let named: Vec<_> = SUBJECTS.iter().filter(|&&s| title.contains(s)).collect();
-    if named.len() > 1
+    let scholarly = [
+        "研究论文",
+        "学术论文",
+        "文献综述",
+        "论文摘要",
+        "期刊论文",
+        "研究报告",
+    ]
+    .iter()
+    .any(|tag| title.contains(tag));
+    if (named.len() > 1 && !scholarly)
         || BAD.is_match(&title)
         || (VOLUME
             .find_iter(&title)
@@ -297,7 +339,11 @@ pub fn analyze(path: &Path, reading: Option<&Reading>) -> Insight {
         out.conflict = true;
         out.suggestion.clear()
     }
-    let course = subject(&title);
+    if dossier::conflicting_projects(&filename, &out.title) {
+        out.conflict = true;
+        out.evidence = "文件名或标题包含不同项目".into();
+    }
+    let course = subject(&title).filter(|_| !scholarly);
     if out.conflict {
         out.suggestion.clear();
         return out;
@@ -322,6 +368,9 @@ pub fn analyze(path: &Path, reading: Option<&Reading>) -> Insight {
         out.conflict = true;
         out.suggestion.clear();
         out.evidence = "名称或标题指向多个主题".into();
+        return out;
+    }
+    if course.is_none() && annual::apply(path, &filename, &following, &mut out) {
         return out;
     }
     out.topic = if let Some(subject) = course {
@@ -395,8 +444,30 @@ pub fn applies(topic: &Topic, p: &Path, insight: &Insight) -> Match {
     if !title.contains(&anchor) && !name.contains(&anchor) {
         return Match::None;
     }
+    if topic.anchor.is_ascii()
+        && topic.anchor.chars().all(|c| c.is_ascii_alphabetic())
+        && !latin_words(p.file_stem().and_then(|s| s.to_str()).unwrap_or_default())
+            .contains(&anchor)
+        && !latin_words(&insight.title).contains(&anchor)
+    {
+        return Match::None;
+    }
     let joined = format!("{} {}", name, title);
     if insight.conflict
+        || insight.uncertain
+        || (insight.topic == "年度报告"
+            && [
+                "摘要",
+                "修订",
+                "草案",
+                "初稿",
+                "更新版",
+                "英文版",
+                "更正",
+                "草稿",
+            ]
+            .iter()
+            .any(|tag| joined.contains(tag) && !anchor.contains(tag)))
         || topic
             .exclude
             .split([',', '，', '、', ';', '；', '\n'])
@@ -406,6 +477,9 @@ pub fn applies(topic: &Topic, p: &Path, insight: &Insight) -> Match {
         return Match::Blocked;
     }
     if let Some(s) = subject(&anchor) {
+        if insight.topic == "阅读资料" && anchor == s {
+            return Match::Blocked;
+        }
         if name.contains(&format!("非{s}")) || title.contains(&format!("非{s}")) {
             return Match::Blocked;
         }
@@ -446,114 +520,10 @@ pub fn suggest_group(i: &Insight) -> String {
     }
 }
 
-/// Infer a dossier from distinct files with the same meaningful name prefix.
-/// The scope is one source directory, and the result never grants automation.
-pub fn bundles<'a>(files: impl Iterator<Item = &'a Path>) -> HashMap<String, String> {
-    let mut candidates = HashMap::<(String, String), Vec<(&Path, &str)>>::new();
-    for file in files {
-        if !matches!(
-            Kind::of(file),
-            Kind::Document | Kind::Image | Kind::Music | Kind::Video
-        ) || opaque_name(file)
-            || crate::guard::dangerous_file(file)
-        {
-            continue;
-        }
-        let Some(stem) = file.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Some(parent) = file.parent() else {
-            continue;
-        };
-        let Some((prefix, suffix)) = stem.split_once(['_', '-', '—', '·', '｜', ' ']) else {
-            continue;
-        };
-        let prefix = prefix
-            .trim()
-            .trim_matches(['【', '】', '《', '》', '[', ']']);
-        let key_part = compact(prefix);
-        let han = prefix
-            .chars()
-            .filter(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
-            .count();
-        let ascii = prefix.chars().filter(|c| c.is_ascii_alphabetic()).count();
-        if suffix.trim().is_empty()
-            || prefix.chars().count() > 42
-            || (han < 3 && ascii < 5)
-            || BAD.is_match(prefix)
-            || valid_part(prefix).is_err()
-            || subject(prefix).is_some()
-            || !matches!(identify(prefix), Guess::Abstain)
-            || CUES.iter().any(|cue| cue.word == key_part)
-        {
-            continue;
-        }
-        if [
-            "download",
-            "untitled",
-            "image",
-            "screenshot",
-            "screen",
-            "wechat",
-            "document",
-            "export",
-            "weixin",
-            "attachment",
-            "temp",
-            "photo",
-            "video",
-            "未命名",
-            "新建",
-            "屏幕截图",
-            "截图",
-            "微信",
-            "图片",
-            "文档",
-            "资料文档",
-            "办公文档",
-            "扫描",
-            "附件",
-            "导出",
-            "下载",
-            "副本",
-            "临时",
-            "会议记录",
-            "项目资料",
-            "参考资料",
-            "学习资料",
-            "课程资料",
-            "手机照片",
-            "相机",
-            "录屏",
-            "文件",
-            "其他",
-        ]
-        .iter()
-        .any(|p| key_part.starts_with(p))
-        {
-            continue;
-        }
-        candidates
-            .entry((key(parent), key_part))
-            .or_default()
-            .push((file, prefix));
-    }
-    let mut result = HashMap::new();
-    for rows in candidates.values() {
-        if rows.len() < 2 || rows.len() > 80 {
-            continue;
-        }
-        let extensions: HashSet<_> = rows.iter().map(|(p, _)| extension(p)).collect();
-        if extensions.len() < 2 || !rows.iter().any(|(p, _)| Kind::of(p) == Kind::Document) {
-            continue;
-        }
-        let anchor = rows[0].1.to_owned();
-        for (file, _) in rows {
-            result.insert(key(file), anchor.clone());
-        }
-    }
-    result
-}
+pub(crate) mod annual;
+mod dossier;
+pub use dossier::bundles;
+pub(crate) use dossier::{project_terms, with_titles};
 
 #[derive(serde::Serialize, Debug)]
 pub struct Recommendation {
@@ -579,6 +549,7 @@ pub fn discover(items: &[Item], config: &Config) -> Vec<Recommendation> {
                 Kind::Document | Kind::Image | Kind::Video | Kind::Music
             )
             || i.insight.conflict
+            || i.insight.uncertain
             || !matches!(i.state, State::Ready | State::Review)
             || !i.from.is_absolute()
         {
@@ -589,9 +560,9 @@ pub fn discover(items: &[Item], config: &Config) -> Vec<Recommendation> {
         };
         let anchor = if !i.insight.bundle.is_empty() {
             i.insight.bundle.clone()
-        } else if let Some(s) =
-            subject(&i.name).filter(|_| matches!(i.kind, Kind::Document | Kind::Image))
-        {
+        } else if let Some(s) = subject(&i.name).filter(|_| {
+            i.insight.topic != "阅读资料" && matches!(i.kind, Kind::Document | Kind::Image)
+        }) {
             if compact(&i.name).contains(&format!("{s}期末模拟试卷"))
                 && !["答案", "解析", "补考", "讲义", "题源"]
                     .iter()
@@ -635,7 +606,24 @@ pub fn discover(items: &[Item], config: &Config) -> Vec<Recommendation> {
                 format!("学习\\{course}")
             }
         } else {
-            format!("项目资料\\{anchor}")
+            // Preserve the exact agreed destination, e.g. a company or a
+            // confirmed custom route. Never silently invent a second folder.
+            let Some(target) = first.to.as_deref().and_then(Path::parent) else {
+                continue;
+            };
+            if !rows
+                .iter()
+                .all(|r| r.to.as_deref().and_then(Path::parent) == Some(target))
+            {
+                continue;
+            }
+            let Some(folder) = target.strip_prefix(&docs.root).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            if crate::guard::relative(&docs.root, folder).is_err() {
+                continue;
+            }
+            folder.to_owned()
         };
         let exclude = if is_exam {
             "答案、题源、讲义、解析、补考".into()
@@ -664,7 +652,6 @@ pub fn discover(items: &[Item], config: &Config) -> Vec<Recommendation> {
             .then_with(|| a.topic.anchor.cmp(&b.topic.anchor))
             .then_with(|| a.topic.source.cmp(&b.topic.source))
     });
-    out.truncate(24);
     out
 }
 

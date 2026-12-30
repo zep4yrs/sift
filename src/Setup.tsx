@@ -1,6 +1,10 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   ArrowDownToLine,
+  ScanText,
+  Music2,
+  ChevronLeft,
+  Search,
   Monitor,
   ChevronRight,
   Plus,
@@ -11,6 +15,8 @@ import {
   ShieldCheck,
   Trash2,
   FolderSearch,
+  History,
+  Database,
   FolderOutput,
 } from 'lucide-react'
 import {
@@ -212,8 +218,24 @@ export function Setup({
   const [edit, setEdit] = useState<number | null>(initialTopic ? -1 : null)
   const [seed, setSeed] = useState<Topic | undefined>(initialTopic)
   const [found, setFound] = useState<Recommendation[] | null>(null)
-  const discover = () =>
-    task('只读查找已有的资料组', () => call<Recommendation[]>('discover', { config: c }), setFound)
+  const [finding, setFinding] = useState(false)
+  const [discoveryError, setDiscoveryError] = useState('')
+  const [discoverAgain, retry] = useState(0)
+  const [match, searchGroups] = useState('')
+  const [shownGroups, more] = useState(8)
+  const [trialPage, setTrialPage] = useState(0)
+  const [trialQuery, setTrialQuery] = useState('')
+  const [trialScope, scope] = useState<'all' | 'auto' | 'check' | 'protected'>('all')
+  const suggestions = useMemo(
+    () =>
+      found?.filter(({ topic, examples }) =>
+        [topic.anchor, topic.folder, ...examples]
+          .join(' ')
+          .toLowerCase()
+          .includes(match.trim().toLowerCase()),
+      ) ?? [],
+    [found, match],
+  )
   const [trial, setTrial] = useState<Scan | null>(null)
   const [reviewed, confirm] = useState(false)
   const [seen, visit] = useState(() => steps.map((_, i) => i <= first || s.active))
@@ -261,6 +283,45 @@ export function Setup({
       .every((t) => c.sources.includes(t.source) && (!t.rename || c.smartNames)),
     !!trial && reviewed,
   ]
+  const trialRows = useMemo(
+    () =>
+      trial?.items.filter((i) => {
+        const safe = i.directory || ['held', 'waiting', 'protected'].includes(i.state)
+        if (
+          (trialScope === 'protected' && !safe) ||
+          (trialScope === 'auto' && !i.automatic) ||
+          (trialScope === 'check' && (safe || i.automatic))
+        )
+          return false
+        return [i.name, i.group, i.to, i.reason, i.insight.title]
+          .join(' ')
+          .toLowerCase()
+          .includes(trialQuery.trim().toLowerCase())
+      }) ?? [],
+    [trial, trialQuery, trialScope],
+  )
+  const lastPage = Math.max(1, Math.ceil(trialRows.length / 24))
+  // Only propose name-based examples. Each must be reviewed and explicitly enabled.
+  useEffect(() => {
+    if (step !== 4 || c.mode === 'rules' || !stepValid[4] || (initialTopic && discoverAgain === 0)) return
+    let live = true
+    setFinding(true)
+    setDiscoveryError('')
+    setFound(null)
+    void call<Recommendation[]>('discover', { config: c })
+      .then((r) => {
+        if (live) setFound(r)
+      })
+      .catch((e) => {
+        if (live) setDiscoveryError(String(e))
+      })
+      .finally(() => {
+        if (live) setFinding(false)
+      })
+    return () => {
+      live = false
+    }
+  }, [step, discoverAgain])
   const move = (i: number) => {
     if (i < 0) {
       back()
@@ -284,6 +345,9 @@ export function Setup({
       () => call<Scan>('trial', { config: c, limit: withReading && c.readContent ? 6 : 0 }),
       (result) => {
         setTrial(result)
+        setTrialPage(0)
+        setTrialQuery('')
+        scope('all')
         confirm(false)
         body.current?.scrollTo(0, 0)
       },
@@ -501,6 +565,9 @@ export function Setup({
                     toggle={(v) =>
                       change({
                         readContent: v,
+                        keepIndex: v && c.keepIndex,
+                        autoIndex: v && c.autoIndex,
+                        mediaTags: v && c.mediaTags,
                         smartNames: v && c.smartNames,
                         topics: c.topics.map((t) => ({ ...t, rename: v && t.rename })),
                       })
@@ -529,11 +596,93 @@ export function Setup({
                     }
                   />
                 </div>
+                {c.smartNames && (
+                  <label className="annual-control">
+                    <span>年报命名</span>
+                    <select
+                      aria-label="年报命名习惯"
+                      value={c.reportStyle}
+                      onChange={(e) => change({ reportStyle: e.target.value as Config['reportStyle'] })}
+                    >
+                      <option value="adaptive">优先沿用同一公司的历史习惯</option>
+                      <option value="company">星河科技_2025_年度报告.pdf</option>
+                      <option value="year">2025_星河科技_年度报告.pdf</option>
+                      <option value="short">2025 年报.pdf</option>
+                    </select>
+                    <small>保留摘要与修订标记</small>
+                  </label>
+                )}
+                <div className="switch-line large">
+                  <div className="line-icon">
+                    <History />
+                  </div>
+                  <div>
+                    <strong>从归档历史学习</strong>
+                    <p>
+                      同一来源、项目和格式的两份资料放进同一目录后，建议下一份也放在那里。只做建议，已撤销的记录不参与。
+                    </p>
+                  </div>
+                  <Switch
+                    label="从归档历史学习"
+                    on={c.useHistory}
+                    toggle={(useHistory) => change({ useHistory })}
+                  />
+                </div>
+                <div className="switch-line large">
+                  <div className="line-icon">
+                    <Music2 />
+                  </div>
+                  <div>
+                    <strong>识别音乐标签与拍摄时间</strong>
+                    <p>
+                      读取 MP3、FLAC 的曲名、艺人和专辑，或 JPEG
+                      的原始拍摄时间。按专辑或年月建议归组，确认后才移动。
+                    </p>
+                  </div>
+                  <Switch
+                    label="识别音乐标签与拍摄时间"
+                    disabled={!c.readContent}
+                    on={c.mediaTags}
+                    toggle={(mediaTags) => change({ mediaTags })}
+                  />
+                </div>
+                <div className="switch-line large">
+                  <div className="line-icon">
+                    <ScanText />
+                  </div>
+                  <div>
+                    <strong>打开预览时自动识别</strong>
+                    <p>进入存量预览时，在后台补读符合条件的文件。可随时暂停，识别不会移动原件。</p>
+                  </div>
+                  <Switch
+                    label="打开预览时自动识别"
+                    disabled={!c.readContent}
+                    on={c.autoIndex}
+                    toggle={(autoIndex) => change({ autoIndex })}
+                  />
+                </div>
+                <div className="switch-line large">
+                  <div className="line-icon">
+                    <Database />
+                  </div>
+                  <div>
+                    <strong>保留本机标题索引</strong>
+                    <p>
+                      本机保存路径、有效标题和封面颜色，重启后可接着识别。可在设置中清除，重新启用配置会清空索引。
+                    </p>
+                  </div>
+                  <Switch
+                    label="保留本机标题索引"
+                    disabled={!c.readContent}
+                    on={c.keepIndex}
+                    toggle={(keepIndex) => change({ keepIndex })}
+                  />
+                </div>
                 <div className="mini-example">
                   <KindIcon kind="document" size={23} />
                   <span>004.pdf</span>
                   <ArrowRight size={16} />
-                  <b>{c.smartNames ? '线性代数期末模拟试卷_D卷.pdf' : '保留原名 004.pdf'}</b>
+                  <b>{c.smartNames ? '星河科技_2025_年度报告.pdf' : '保留原名 004.pdf'}</b>
                   <em>示例</em>
                 </div>
                 <div className="hintline">
@@ -566,12 +715,22 @@ export function Setup({
                   <div className="discover">
                     <div className="discover-intro">
                       <div>
-                        <strong>用已有文件教会拾序</strong>
+                        <strong>
+                          {finding
+                            ? '正在检查文件名…'
+                            : found?.length
+                              ? '发现 ' + found.length + ' 个可用资料组'
+                              : '用已有文件教会拾序'}
+                        </strong>
                         <p>只看已选来源的文件名，找出同一项目和课程的资料。</p>
                       </div>
-                      <button className="secondary" disabled={!stepValid[4]} onClick={discover}>
+                      <button
+                        className="secondary"
+                        disabled={!stepValid[4] || finding}
+                        onClick={() => retry((n) => n + 1)}
+                      >
                         <FolderSearch size={16} />
-                        {found ? '重新查找' : '发现资料组'}
+                        {finding ? '正在查找' : found ? '重新查找' : '发现资料组'}
                       </button>
                     </div>
                     {found !== null && !found.length && (
@@ -579,7 +738,25 @@ export function Setup({
                         暂时没有发现重复出现的项目或课程。以后也可以从单个文件创建样例。
                       </p>
                     )}
-                    {found?.map(({ topic: t, count, examples }) => {
+                    {!!discoveryError && <p className="found-empty">{discoveryError}</p>}
+                    {found && found.length > 8 && (
+                      <div className="setup-filter">
+                        <label className="batch-find">
+                          <Search size={15} />
+                          <input
+                            type="search"
+                            value={match}
+                            placeholder="搜组名或样本名"
+                            onChange={(e) => {
+                              searchGroups(e.target.value)
+                              more(8)
+                            }}
+                          />
+                        </label>
+                        <span>匹配 {suggestions.length} 组</span>
+                      </div>
+                    )}
+                    {suggestions.slice(0, shownGroups).map(({ topic: t, count, examples }) => {
                       const added = c.topics.some((v) => t.anchor === v.anchor && t.source === v.source)
                       return (
                         <button
@@ -606,6 +783,11 @@ export function Setup({
                         </button>
                       )
                     })}
+                    {suggestions.length > shownGroups && (
+                      <button className="plain accent show-next" onClick={() => more((n) => n + 16)}>
+                        再显示 {Math.min(16, suggestions.length - shownGroups)} 组
+                      </button>
+                    )}
                   </div>
                 )}
                 <div className="topic-title">
@@ -688,6 +870,21 @@ export function Setup({
                         {c.topics.filter((t) => t.enabled).length} 条专属样例
                       </strong>
                     </div>
+                    {c.mode !== 'rules' && (
+                      <div className="summary-line">
+                        <span>辅助识别</span>
+                        <strong>
+                          {[
+                            c.useHistory && '参考手动归档',
+                            c.readContent && c.autoIndex && '打开预览时识别',
+                            c.readContent && c.mediaTags && '音乐与拍摄时间',
+                            c.readContent && c.keepIndex && '保存本机索引',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || '关闭'}
+                        </strong>
+                      </div>
+                    )}
                     {c.readContent && c.mode !== 'rules' && (
                       <button className="consent" onClick={() => setRead(!withReading)}>
                         <Checkmark on={withReading} />
@@ -718,14 +915,66 @@ export function Setup({
                     {trial.items.length === 0 && (
                       <p className="no-trial">位置可用，这里还没有文件。新文件会从启用后开始识别。</p>
                     )}
-                    {trial.items.slice(0, 24).map((i) => (
+                    {trial.items.length > 24 && (
+                      <div className="setup-filter trial-filter">
+                        <label className="batch-find">
+                          <Search size={15} />
+                          <input
+                            type="search"
+                            value={trialQuery}
+                            placeholder="搜索试跑清单"
+                            onChange={(e) => {
+                              setTrialQuery(e.target.value)
+                              setTrialPage(0)
+                            }}
+                          />
+                        </label>
+                        <select
+                          aria-label="筛选试跑结果"
+                          value={trialScope}
+                          onChange={(e) => {
+                            scope(e.target.value as typeof trialScope)
+                            setTrialPage(0)
+                          }}
+                        >
+                          <option value="all">全部</option>
+                          <option value="auto">可自动</option>
+                          <option value="check">待核对</option>
+                          <option value="protected">保持原位</option>
+                        </select>
+                        <span>{trialRows.length} 项</span>
+                        <div className="pager">
+                          <IconBtn
+                            icon={ChevronLeft}
+                            size={16}
+                            disabled={trialPage === 0}
+                            label="上一页试跑"
+                            onClick={() => setTrialPage((n) => n - 1)}
+                          />
+                          <span>
+                            {trialPage + 1} / {lastPage}
+                          </span>
+                          <IconBtn
+                            icon={ChevronRight}
+                            size={16}
+                            disabled={trialPage + 1 >= lastPage}
+                            label="下一页试跑"
+                            onClick={() => setTrialPage((n) => n + 1)}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {trial.items.length > 0 && !trialRows.length && (
+                      <p className="no-trial">没有匹配项，试试其他名称或状态。</p>
+                    )}
+                    {trialRows.slice(trialPage * 24, trialPage * 24 + 24).map((i) => (
                       <div className="trial-row" key={i.id} title={i.from + ' → ' + (i.to ?? i.reason)}>
                         <KindIcon kind={i.kind} size={18} folder={i.directory} />
                         <strong>{i.name}</strong>
                         <ArrowRight size={14} />
                         <span>{i.to && i.state !== 'conflict' ? readable(i.to, s) : i.reason}</span>
                         <em>
-                          {i.directory
+                          {i.directory || ['held', 'protected', 'waiting'].includes(i.state)
                             ? '不动'
                             : i.automatic
                               ? '可自动'
@@ -735,9 +984,6 @@ export function Setup({
                         </em>
                       </div>
                     ))}
-                    {trial.items.length > 24 && (
-                      <p className="hint">仅展示前 24 项，启用后可进入存量预览逐项查看。</p>
-                    )}
                     {trial.warnings.map((w) => (
                       <p key={w} className="hint">
                         {w}
@@ -764,7 +1010,9 @@ export function Setup({
                   : step === 2
                     ? modeNames[c.mode]
                     : step === 3
-                      ? '仅在设备上处理'
+                      ? c.mode === 'rules'
+                        ? '仅在设备上处理'
+                        : '下一步只读文件名，自动发现资料组'
                       : step === 4
                         ? '确认后仍可调整'
                         : '此操作不会移动文件'}

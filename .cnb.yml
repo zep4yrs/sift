@@ -7,6 +7,8 @@ main:
           script: node scripts/verify-source.mjs && node scripts/mirror-release.mjs check
         - name: Install locked dependencies
           script: npm ci --no-audit --no-fund --registry=https://registry.npmmirror.com
+        - name: Check local search, grouping and version history
+          script: node --test tests/library.test.mjs
         - name: Type-check and build the desktop frontend
           script: npm run build
 

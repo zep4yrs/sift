@@ -28,6 +28,11 @@ export interface Config {
   excluded: string[]
   mode: Mode
   readContent: boolean
+  useHistory: boolean
+  keepIndex: boolean
+  autoIndex: boolean
+  mediaTags: boolean
+  reportStyle: 'adaptive' | 'company' | 'year' | 'short'
   smartNames: boolean
   graceSecs: number
   tray: boolean
@@ -39,6 +44,7 @@ export interface Place {
   available: boolean
 }
 export interface Item {
+  existing: boolean
   id: string
   name: string
   from: string
@@ -47,6 +53,8 @@ export interface Item {
   reason: string
   insight: {
     title: string
+    tone?: string
+    mediaFolder?: string
     origin: string
     topic: string
     evidence: string
@@ -71,6 +79,9 @@ export interface Entry {
   kind: Kind
   reason: string
   group: string
+  project?: string
+  heading?: string
+  tone?: string
   time: number
   automatic: boolean
   status: 'moved' | 'undone' | 'conflict' | 'restoring' | 'prepared'
@@ -79,7 +90,16 @@ export interface Entry {
   size: number
   reverted: number | null
 }
+export interface IndexStatus {
+  phase: 'idle' | 'running' | 'paused' | 'finished'
+  processed: number
+  total: number
+  skipped: number
+  saved: number
+}
 export interface Scan {
+  remaining: number
+  indexed: number
   items: Item[]
   total: number
   folders: number
@@ -87,12 +107,19 @@ export interface Scan {
   warnings: string[]
   token: string
 }
+export interface BatchProgress {
+  processed: number
+  total: number
+  done: number
+}
 export interface Report {
+  stopped: number
   done: number
   issues: string[]
   batch: string
 }
 export interface Snapshot {
+  indexing: IndexStatus
   config: Config
   draft: { config: Config; step: number } | null
   places: Place[]
@@ -121,6 +148,10 @@ export const call = <T = void>(op: string, args: Record<string, unknown> = {}) =
   if (!native) return Promise.reject(new Error('请从 拾序 · Sift 桌面程序打开，浏览器无法访问文件。'))
   return invoke<T>('request', { req: { op, ...args } })
 }
+export const subscribeBatch = (handler: (p: BatchProgress) => void) =>
+  listen<BatchProgress>('sift-batch', (e) => handler(e.payload))
+export const subscribeIndex = (handler: (p: IndexStatus) => void) =>
+  listen<IndexStatus>('sift-index', (event) => handler(event.payload))
 export const subscribe = (handler: () => void) => listen('sift-change', handler)
 export const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p
 export const dirname = (p: string) => p.replace(/[\\/][^\\/]*$/, '')
@@ -155,6 +186,8 @@ export const errText = (e: unknown) => (e instanceof Error ? e.message : String(
 export const modeNames: Record<Mode, string> = { smart: '尽量自动', rules: '规则自动', preview: '逐批预览' }
 export const canSelect = (item: Item) =>
   !item.directory && !!item.to && (item.state === 'ready' || item.state === 'review' || item.state === 'held')
+export const canBulkSelect = (item: Item) =>
+  canSelect(item) && item.state !== 'held' && !item.insight.conflict && !item.insight.uncertain
 // A label alone can span different source permissions and destination folders.
 export const batchKey = (i: Item) =>
   i.group && i.to ? JSON.stringify([i.group, dirname(i.from).toLowerCase(), dirname(i.to).toLowerCase()]) : ''

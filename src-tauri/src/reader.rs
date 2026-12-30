@@ -30,6 +30,8 @@ pub struct Reading {
     pub source: String,
     #[serde(default)]
     pub uncertain: bool,
+    #[serde(default)]
+    pub tone: String,
 }
 fn bounded(text: &str) -> String {
     text.lines()
@@ -113,9 +115,88 @@ fn reconcile(system: &str, learned: Option<(String, f32)>, source: &str) -> Read
     Reading {
         text,
         source: format!("{source} · {why}"),
+        tone: String::new(),
         uncertain,
     }
 }
+/// Estimate a coarse palette from a tiny thumbnail. Ignore grayscale paper
+/// and ink if there is a substantial, consistent accent. No pixels are stored.
+fn cover_tone(decoder: &BitmapDecoder) -> Result<String> {
+    let transform = BitmapTransform::new()?;
+    transform.SetScaledWidth(48)?;
+    transform.SetScaledHeight(48)?;
+    let pixels = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Straight,
+            &transform,
+            ExifOrientationMode::RespectExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )?
+        .join()?
+        .DetachPixelData()?;
+    let mut bins = [0usize; 12];
+    let mut n = 0usize;
+    for pixel in pixels.chunks_exact(4) {
+        if pixel[3] < 96 {
+            continue;
+        }
+        n += 1;
+        let [r, g, b] = [pixel[2] as f32, pixel[1] as f32, pixel[0] as f32];
+        let hi = r.max(g).max(b);
+        let lo = r.min(g).min(b);
+        let d = hi - lo;
+        let bucket = if hi < 43.0 {
+            9
+        } else if d < 26.0 || d / hi < 0.19 {
+            if lo > 221.0 {
+                10
+            } else {
+                11
+            }
+        } else {
+            let hue = 60.0
+                * (if hi == r {
+                    (g - b) / d
+                } else if hi == g {
+                    2.0 + (b - r) / d
+                } else {
+                    4.0 + (r - g) / d
+                })
+                .rem_euclid(6.0);
+            match hue as usize {
+                12..=43 if hi < 164.0 => 8,
+                15..=43 => 1,
+                44..=68 => 2,
+                69..=159 => 3,
+                160..=191 => 4,
+                192..=254 => 5,
+                255..=299 => 6,
+                300..=344 => 7,
+                _ => 0,
+            }
+        };
+        bins[bucket] += 1;
+    }
+    let best = |range: std::ops::Range<usize>| range.max_by_key(|&i| bins[i]).unwrap();
+    let color = best(0..9);
+    let neutral = best(9..12);
+    let index = if bins[color] * 12 >= n {
+        color
+    } else {
+        neutral
+    };
+    let label = if n < 100 || bins[index] * 12 < n {
+        ""
+    } else {
+        [
+            "红色", "橙色", "黄色", "绿色", "青色", "蓝色", "紫色", "粉色", "棕色", "黑色", "白色",
+            "灰色",
+        ][index]
+    };
+    Ok(label.to_string())
+}
+
 fn ocr_bitmap(
     input: &InMemoryRandomAccessStream,
     engine: Option<&OcrEngine>,
@@ -158,7 +239,9 @@ fn ocr_bitmap(
     #[cfg(not(feature = "paddle"))]
     let learned = None;
     bitmap.Close()?;
-    Ok(reconcile(&system, learned, source))
+    let mut result = reconcile(&system, learned, source);
+    result.tone = cover_tone(&decoder).unwrap_or_default();
+    Ok(result)
 }
 fn ocr(data: &[u8], pdf: bool) -> Result<Reading> {
     winrt();
@@ -176,6 +259,7 @@ fn ocr(data: &[u8], pdf: bool) -> Result<Reading> {
     }
     ensure!(data.starts_with(b"%PDF-"), "文件内容与 PDF 扩展名不符");
     let doc = PdfDocument::LoadFromStreamAsync(&input)?.join()?;
+    let mut cover = String::new();
     for i in 0..doc.PageCount()?.min(3) {
         let page = doc.GetPage(i)?;
         let size = page.Size()?;
@@ -188,85 +272,53 @@ fn ocr(data: &[u8], pdf: bool) -> Result<Reading> {
         page.RenderWithOptionsToStreamAsync(&out, &options)?
             .join()?;
         page.Close()?;
-        let r = ocr_bitmap(&out, engine.as_ref(), &format!("PDF 第 {} 页", i + 1))?;
+        let mut r = ocr_bitmap(&out, engine.as_ref(), &format!("PDF 第 {} 页", i + 1))?;
+        if i == 0 {
+            cover = r.tone.clone();
+        } else {
+            r.tone.clone_from(&cover);
+        }
         if r.text.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
             return Ok(r);
         }
     }
+    if !cover.is_empty() {
+        return Ok(Reading {
+            tone: cover,
+            source: "PDF 封面 · 无清晰文字".into(),
+            uncertain: true,
+            ..Default::default()
+        });
+    }
     bail!("未读到清晰的标题")
 }
-fn office(data: &[u8], ext: &str) -> Result<Reading> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(data))?;
-    ensure!(zip.len() <= 4096, "压缩文件条目过多");
-    let part = match ext {
-        "docx" => "word/document.xml",
-        "pptx" => "ppt/slides/slide1.xml",
-        "xlsx" => "xl/sharedStrings.xml",
-        _ => "content.xml",
-    };
-    let file = zip.by_name(part)?;
-    ensure!(file.size() <= 8 * 1024 * 1024, "正文超出读取预算");
-    let mut input = Vec::new();
-    file.take(512 * 1024).read_to_end(&mut input)?;
-    let mut xml = Reader::from_reader(input.as_slice());
-    let mut inside = false;
-    let mut text = String::new();
-    loop {
-        match xml.read_event()? {
-            Event::Start(e) => {
-                if matches!(e.local_name().as_ref(), b"t" | b"h")
-                    || (ext.starts_with("od") && e.local_name().as_ref() == b"p")
-                {
-                    inside = true
-                }
-            }
-            Event::Text(t) if inside => text.push_str(&t.decode()?),
-            Event::End(e) => match e.local_name().as_ref() {
-                b"t" => inside = false,
-                b"p" | b"si" | b"h" => {
-                    inside = false;
-                    text.push('\n')
-                }
-                _ => {}
-            },
-            Event::DocType(_) => bail!("不解析文档类型声明"),
-            Event::Eof => break,
-            _ => {}
-        }
-        if text.len() > 3000 || text.lines().count() > 12 {
-            break;
-        }
-    }
-    Ok(Reading {
-        text: bounded(&text),
-        source: "文档标题".into(),
-        uncertain: false,
-    })
-}
+#[path = "reader_structured.rs"]
+mod structured;
 pub fn decode(ext: &str, data: &[u8]) -> Result<Reading> {
     ensure!(data.len() <= MAX_BYTES as usize, "超过本地读取预算");
     let r = match ext {
         "txt" | "csv" | "md" | "tex" => {
             let text = if data.starts_with(&[0xff, 0xfe]) {
                 encoding_rs::UTF_16LE.decode(data).0.into_owned()
+            } else if data.starts_with(&[0xfe, 0xff]) {
+                encoding_rs::UTF_16BE.decode(data).0.into_owned()
             } else if let Ok(t) = std::str::from_utf8(data) {
                 t.to_string()
             } else {
                 encoding_rs::GBK.decode(data).0.into_owned()
             };
             ensure!(!text.contains('\0'), "内容不像文本");
-            Reading {
-                text: bounded(&text),
-                source: "正文首行".into(),
-                uncertain: false,
-            }
+            structured::text_head(ext, &text)
         }
-        "docx" | "pptx" | "xlsx" | "odt" | "ods" | "odp" => office(data, ext)?,
+        "docx" | "pptx" | "xlsx" | "odt" | "ods" | "odp" | "epub" => structured::office(data, ext)?,
         "pdf" => ocr(data, true)?,
         "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff" | "heic" => ocr(data, false)?,
         _ => bail!("此格式只使用文件名"),
     };
-    ensure!(!r.text.trim().is_empty(), "未提取到可用文字");
+    ensure!(
+        !r.text.trim().is_empty() || !r.tone.is_empty(),
+        "未提取到可用文字"
+    );
     Ok(r)
 }
 pub fn worker(ext: &str) -> Result<()> {
@@ -283,6 +335,7 @@ pub fn supported(p: &std::path::Path) -> bool {
             | "md"
             | "csv"
             | "tex"
+            | "epub"
             | "docx"
             | "xlsx"
             | "pptx"
@@ -301,6 +354,13 @@ pub fn supported(p: &std::path::Path) -> bool {
     )
 }
 pub fn read(p: &std::path::Path, s: &Stamp) -> Result<Reading> {
+    read_cancellable(p, s, None)
+}
+pub(crate) fn read_cancellable(
+    p: &std::path::Path,
+    s: &Stamp,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Reading> {
     let ext = extension(p);
     let text = matches!(ext.as_str(), "txt" | "md" | "csv" | "tex");
     ensure!(s.size <= MAX_BYTES || text, "大于 24 MB，仅参考文件名");
@@ -315,7 +375,7 @@ pub fn read(p: &std::path::Path, s: &Stamp) -> Result<Reading> {
     }
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["--local-reader", &ext]);
-    let bytes = pipe(cmd, input, 16384, 14, None)?;
+    let bytes = pipe(cmd, input, 16384, 14, cancel)?;
     let result: Result<Reading, String> =
         serde_json::from_slice(&bytes).context("本地识别未能完成")?;
     result.map_err(|e| anyhow!(e))

@@ -1,3 +1,6 @@
+import { DossierBrowser } from './Batch'
+import { ReviewTools } from './ReviewTools'
+import { collectionKey, compileQuery, relatedVersions } from './library'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -25,6 +28,7 @@ import {
   bytes,
   formatTime,
   canSelect,
+  canBulkSelect,
   batchKey,
   statusNames,
   join,
@@ -43,6 +47,9 @@ import {
   FolderInput,
   Library,
   RefreshCw,
+  CirclePause,
+  CirclePlay,
+  CircleStop,
   ScanText,
 } from 'lucide-react'
 type Filter = 'all' | Kind | 'folders' | 'conflict' | 'held' | 'ready'
@@ -50,7 +57,7 @@ export type FileProps = AppProps & {
   scope?: string
   undo: (ids: string[]) => void
   history: (filter?: string) => void
-  review: (filter?: Kind | 'folders') => void
+  review: (filter?: string) => void
   teach: (topic: Topic) => void
   approve: (plans: Item[], isDir: boolean, after: () => Promise<void>) => void
 }
@@ -129,47 +136,75 @@ export function HistoryPage({
   scope,
   search = false,
   review,
+  refresh,
+  notify,
 }: FileProps & { search?: boolean }) {
+  const interrupted = s.entries.filter((e) => e.status === 'conflict').length
+  const [collection, setCollection] = useState(scope?.startsWith('group:') ? scope.slice(6) : '')
   const [directory, setDirectory] = useState(scope?.startsWith('dir:') ? scope.slice(4) : '')
-  const [query, setQuery] = useState(!directory && scope && !kinds.includes(scope as Kind) ? scope : '')
+  const [query, setQuery] = useState(
+    !directory && !collection && scope && scope !== 'conflict' && !kinds.includes(scope as Kind) ? scope : '',
+  )
   const [filter, setFilter] = useState(
-    directory ? 'moved' : scope && kinds.includes(scope as Kind) ? scope : 'all',
+    scope === 'conflict'
+      ? 'conflict'
+      : directory || collection
+        ? 'moved'
+        : scope && kinds.includes(scope as Kind)
+          ? scope
+          : 'all',
   )
   const [page, setPage] = useState(0)
   const [detail, setDetail] = useState<Entry | null>(null)
   const [selected, select] = useState<Set<string>>(new Set())
   const list = useRef<HTMLDivElement>(null)
+  const intent = useMemo(() => compileQuery(query), [query])
+  const versions = useMemo(() => (detail ? relatedVersions(s.entries, detail) : []), [detail, s.entries])
+  const cluster = collection ? s.entries.find((e) => collectionKey(e) === collection) : null
   const rows = useMemo(
     () =>
       s.entries.filter((r) => {
+        if (collection && collectionKey(r) !== collection) return false
         if (directory && dirname(r.destination) !== directory) return false
         if (
-          filter === 'undone'
-            ? r.status !== 'undone'
-            : filter === 'moved'
-              ? r.status !== 'moved'
-              : filter !== 'all' && r.kind !== filter
+          filter === 'conflict'
+            ? r.status !== 'conflict'
+            : filter === 'undone'
+              ? r.status !== 'undone'
+              : filter === 'moved'
+                ? r.status !== 'moved'
+                : filter !== 'all' && r.kind !== filter
         )
           return false
-        const searchText = [r.source, r.destination, r.group, r.reason, r.note, formatTime(r.time)]
-          .join('\n')
-          .toLowerCase()
-        return query
-          .trim()
-          .toLowerCase()
-          .split(/\s+/)
-          .every((word) => searchText.includes(word))
+        return !query.trim() || intent.matches(r)
       }),
-    [query, filter, s.entries, directory],
+    [query, filter, s.entries, directory, collection, intent],
   )
   const liveIds = rows.filter((i) => selected.has(i.id) && i.status === 'moved').map((i) => i.id)
   useEffect(() => {
     setPage(0)
     select(new Set())
-  }, [query, filter, directory])
+  }, [query, filter, directory, collection])
   useEffect(() => {
     list.current?.scrollTo(0, 0)
   }, [page, filter, query])
+  const recheck = (r: Entry) =>
+    task(
+      '正在核对原位置和归档位置',
+      async () => {
+        const result = await call<Entry | { status: 'cancelled' }>('recheck', { id: r.id })
+        await refresh()
+        return result
+      },
+      (result) => {
+        setDetail(result.status === 'cancelled' ? null : result)
+        if (result.status === 'conflict') notify('仍无法确认唯一位置，已保留两端文件')
+        else {
+          if (filter === 'conflict' && interrupted === 1) setFilter('all')
+          notify(result.status === 'moved' ? '原文件在归档位置，已更新记录' : '原文件已回到原位，已更新记录')
+        }
+      },
+    )
   const locate = (r: Entry) => task('', () => call('locate', { id: r.id, history: true }))
   const toggle = (id: string) =>
     select((prev) => {
@@ -183,13 +218,24 @@ export function HistoryPage({
   return (
     <section className="workspace">
       <div className="page-shell file-shell">
-        <div className="files-title">
+        <div className={'files-title ' + (search ? 'recall-title' : '')}>
           <IconBtn icon={ArrowLeft} size={21} label="返回圆环" onClick={() => go('home')} />
           <h1>{search ? '找回文件' : '整理历史'}</h1>
           <span>{rows.length.toLocaleString()} 条</span>
-          <SearchBox value={query} change={setQuery} auto={search} placeholder="搜索原名、现名或位置" />
+          <SearchBox
+            value={query}
+            change={setQuery}
+            auto={search}
+            placeholder={search ? '按时间、项目、颜色或原名找回' : '搜索原名、现名或位置'}
+          />
         </div>
         <div className="filterbar">
+          {collection && cluster && (
+            <button className="selected filter-project" onClick={() => setCollection('')}>
+              {cluster.project || cluster.group || basename(dirname(cluster.destination))}
+              <X size={13} />
+            </button>
+          )}
           {directory && (
             <button className="selected" title={readable(directory, s)} onClick={() => setDirectory('')}>
               {basename(directory)}
@@ -200,6 +246,7 @@ export function HistoryPage({
             ['all', '全部'],
             ['moved', '已归档'],
             ['undone', '已撤销'],
+            ...(interrupted || filter === 'conflict' ? [['conflict', '需复核 ' + interrupted]] : []),
           ].map(([v, label]) => (
             <button key={v} className={filter === v ? 'selected' : ''} onClick={() => setFilter(v)}>
               {label}
@@ -218,18 +265,45 @@ export function HistoryPage({
             ))}
           </select>
           <span className="grow" />
-          <button className="plain" onClick={() => review()}>
+          <button className="plain" onClick={() => review(query.trim() ? 'q:' + query : undefined)}>
             <FileSearch size={16} />
             查找未归档文件
           </button>
         </div>
+        {search && (
+          <div className="search-cues">
+            <Search size={15} />
+            {query.trim() ? (
+              <>
+                <span>{intent.facets.length ? '已识别' : '匹配原名、现名、资料组和路径'}</span>
+                {intent.facets.map((f) => (
+                  <b key={f}>{f}</b>
+                ))}
+                {!s.config.keepIndex && intent.facets.some((f) => f.includes('封面')) && (
+                  <em>需开启本机标题索引并识别文件</em>
+                )}
+              </>
+            ) : (
+              <>
+                <span>试着搜</span>
+                {['今天自动归档的文档', '试卷，不要答案', '大于 10 MB 的 PDF', '已撤销的图片'].map((q) => (
+                  <button key={q} onClick={() => setQuery(q)}>
+                    {q}
+                  </button>
+                ))}
+              </>
+            )}
+            <span className="grow" />
+            <small>{intent.byReverted ? '时间按撤销日计算' : '时间按归档日计算'}</small>
+          </div>
+        )}
         <div className="list-head history-grid">
           <button
             disabled={!all.length}
             onClick={() => select(new Set(allOn ? [] : all.map((i) => i.id)))}
             aria-label="选择全部可撤销记录"
           >
-            <Checkmark on={allOn} />
+            <Checkmark on={allOn} partial={!allOn && selected.size > 0} />
           </button>
           <span>文件 / 原名</span>
           <span>归档去向</span>
@@ -247,7 +321,7 @@ export function HistoryPage({
                   : '完成归档后，原名和最终去向都会留在这里。'
               }
             >
-              <button className="secondary" onClick={() => review()}>
+              <button className="secondary" onClick={() => review(query.trim() ? 'q:' + query : undefined)}>
                 查看存量
               </button>
             </Empty>
@@ -322,6 +396,24 @@ export function HistoryPage({
             <dd>{detail.source}</dd>
             <dt>归档去向</dt>
             <dd>{detail.destination}</dd>
+            {detail.project && (
+              <>
+                <dt>所属项目</dt>
+                <dd>{detail.project}</dd>
+              </>
+            )}
+            {detail.heading && (
+              <>
+                <dt>识别标题</dt>
+                <dd>{detail.heading}</dd>
+              </>
+            )}
+            {detail.tone && (
+              <>
+                <dt>封面主色</dt>
+                <dd>{detail.tone}</dd>
+              </>
+            )}
             <dt>依据</dt>
             <dd>{detail.reason}</dd>
             <dt>时间</dt>
@@ -339,6 +431,21 @@ export function HistoryPage({
               </>
             )}
           </dl>
+          {versions.length > 0 && (
+            <div className="versions">
+              <strong>可能相关的版本 · {versions.length}</strong>
+              <p>依据文件名关联，未比对内容。不会自动覆盖或删除。</p>
+              <div>
+                {versions.map((v) => (
+                  <button key={v.id} onClick={() => setDetail(v)}>
+                    <span>{basename(v.destination)}</span>
+                    <small>{formatTime(v.time)}</small>
+                    <ChevronRight size={14} />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="actions">
             {detail.status === 'moved' && (
               <button
@@ -352,10 +459,16 @@ export function HistoryPage({
                 撤销此项
               </button>
             )}
-            <button className="primary" onClick={() => locate(detail)}>
-              在资源管理器中定位
-              <ArrowUpRight size={16} />
-            </button>
+            {detail.status === 'conflict' ? (
+              <button className="primary" onClick={() => recheck(detail)}>
+                重新核对两端
+              </button>
+            ) : (
+              <button className="primary" onClick={() => locate(detail)}>
+                在资源管理器中定位
+                <ArrowUpRight size={16} />
+              </button>
+            )}
           </div>
         </Overlay>
       )}
@@ -474,6 +587,12 @@ function ItemDetail({
             <dd>{item.insight.title}</dd>
           </>
         )}
+        {item.insight.tone && (
+          <>
+            <dt>封面主色</dt>
+            <dd>{item.insight.tone} · 仅供查找</dd>
+          </>
+        )}
         {item.insight.origin && (
           <>
             <dt>本机识别</dt>
@@ -573,6 +692,8 @@ function ItemDetail({
                 ? '整目录预检通过。确认时还会再次检查内部结构。'
                 : '允许一次性检查内部名称和元数据。发现工程、软件、链接或受保护项时会停止，绝不拆开文件夹。'}
             </p>
+          ) : item.insight.mediaFolder ? (
+            <p className="hint">音乐和照片的标签只用于本次建议，不会新增自动归档权限。</p>
           ) : (
             <button className="add-link" onClick={example}>
               <Library size={16} />
@@ -622,15 +743,27 @@ export function ReviewPage({
   pending = false,
 }: FileProps & { pending?: boolean }) {
   const [scan, setScan] = useState<Scan | null>(null)
-  const [filter, setFilter] = useState<Filter>((scope || 'all') as Filter)
-  const [query, setQuery] = useState('')
+  const carried = scope?.startsWith('q:')
+  const [filter, setFilter] = useState<Filter>((carried ? 'all' : scope || 'all') as Filter)
+  const [query, setQuery] = useState(carried ? scope!.slice(2) : '')
+  const intent = useMemo(() => compileQuery(query), [query])
   const [page, setPage] = useState(0)
   const [selected, select] = useState<Set<string>>(new Set())
   const [detail, show] = useState<Item | null>(null)
   const [activeGroup, setActiveGroup] = useState('')
   const list = useRef<HTMLDivElement>(null)
   const started = useRef(false)
-  const reload = async (limit = 0) => {
+  const indexing = s.indexing
+  const isReading = indexing.phase === 'running' || indexing.phase === 'paused'
+  const indexControl = async (action: 'start' | 'pause' | 'stop' | 'resume' | 'dismiss') => {
+    const ok = await task('', async () => {
+      await call('index_control', { action, token: scan?.token ?? '' })
+      await refresh()
+      return true
+    })
+    if (ok && (action === 'stop' || action === 'dismiss')) await reload()
+  }
+  const reload = async (limit = 0, opening = false) => {
     setActiveGroup('')
     select(new Set())
     if (pending) {
@@ -644,7 +777,26 @@ export function ReviewPage({
     }
     await task(
       limit ? '正在进行本机识别' : '正在检查目录本层',
-      () => call<Scan>('scan', { limit }),
+      async () => {
+        const data = await call<Scan>('scan', { limit })
+        if (
+          opening &&
+          s.config.autoIndex &&
+          s.config.mode !== 'rules' &&
+          s.config.readContent &&
+          data.remaining > 0 &&
+          indexing.phase === 'idle' &&
+          !s.paused
+        ) {
+          try {
+            await call('index_control', { action: 'start', token: data.token })
+            await refresh()
+          } catch {
+            notify('未自动启动识别。可在预览中手动开始。')
+          }
+        }
+        return data
+      },
       (result) => {
         setScan(result)
         select(new Set())
@@ -655,7 +807,7 @@ export function ReviewPage({
   useEffect(() => {
     if (!started.current) {
       started.current = true
-      void reload()
+      void reload(0, true)
     }
   }, [])
   const after = async () => {
@@ -696,28 +848,23 @@ export function ReviewPage({
           filter === 'folders'
             ? !i.directory
             : filter === 'ready'
-              ? !canSelect(i) || i.state === 'held'
+              ? !canBulkSelect(i)
               : filter === 'conflict'
-                ? i.state !== 'conflict'
+                ? i.state !== 'conflict' &&
+                  !(i.state === 'review' && (i.insight.conflict || i.insight.uncertain))
                 : filter === 'held'
                   ? i.state !== 'held'
                   : filter !== 'all' && i.kind !== filter
         )
           return false
-        const text = [i.name, i.group, i.to, i.insight.title, i.reason].join(' ').toLowerCase()
-        return query
-          .toLowerCase()
-          .trim()
-          .split(/\s+/)
-          .every((v) => text.includes(v))
+        return !query.trim() || intent.matchesItem(i)
       }),
-    [items, filter, query],
+    [items, filter, intent, query],
   )
   const groups = useMemo(() => {
     const buckets = new Map<string, Item[]>()
     for (const item of matches) {
-      if (!canSelect(item) || item.state === 'held' || item.insight.uncertain || item.insight.conflict)
-        continue
+      if (!canBulkSelect(item)) continue
       const key = batchKey(item)
       if (!key) continue
       if (!buckets.has(key)) buckets.set(key, [])
@@ -741,7 +888,7 @@ export function ReviewPage({
     list.current?.scrollTo(0, 0)
   }
   const shown = rows.slice(page * 60, page * 60 + 60)
-  const ready = rows.filter((i) => canSelect(i) && i.state !== 'held')
+  const ready = rows.filter(canBulkSelect)
   const allOn = ready.length > 0 && ready.every((i) => selected.has(i.id))
   const chosen = rows.filter((i) => selected.has(i.id) && canSelect(i))
   const together =
@@ -782,8 +929,32 @@ export function ReviewPage({
           <h1>{pending ? '待核对' : '存量预览'}</h1>
           <span>{rows.length.toLocaleString()} 项</span>
           <SearchBox value={query} change={setQuery} placeholder="按名称、标题或分组查找" />
+          {!pending &&
+            scan &&
+            indexing.phase === 'idle' &&
+            s.config.mode !== 'rules' &&
+            s.config.readContent && (
+              <ReviewTools
+                key={scan.token}
+                s={s}
+                scan={scan}
+                matches={matches}
+                task={task}
+                existingOnly={false}
+                onConfirm={(rows) => approve(rows, false, after)}
+              />
+            )}
           <IconBtn icon={RefreshCw} label="重新扫描" onClick={() => reload()} size={18} />
         </div>
+        {intent.archiveOnly.length > 0 && (
+          <div className="search-cues">
+            <FileSearch size={15} />
+            <span>仅适用于整理历史，已忽略</span>
+            {intent.archiveOnly.map((f) => (
+              <b key={f}>{f}</b>
+            ))}
+          </div>
+        )}
         <div className="filterbar">
           {(
             [
@@ -811,17 +982,97 @@ export function ReviewPage({
             ))}
           </select>
           <span className="grow" />
-          {s.config.mode !== 'rules' && s.config.readContent && (
-            <button
-              className="plain accent"
-              title="优先识别通用名称的文件，一批最多 24 份"
-              onClick={() => reload(24)}
-            >
-              <ScanText size={16} />
-              识别下一批标题
-            </button>
+          {!pending && scan && (
+            <ReviewTools
+              key={scan.token}
+              s={s}
+              scan={scan}
+              matches={matches}
+              task={task}
+              existingOnly
+              onConfirm={(rows) => approve(rows, false, after)}
+            />
           )}
+          {s.config.mode !== 'rules' &&
+            s.config.readContent &&
+            !isReading &&
+            (pending || (scan && scan.remaining > 0)) && (
+              <button
+                className="plain accent"
+                title="优先识别通用名称的文件，一批最多 24 份"
+                onClick={() => reload(24)}
+              >
+                <ScanText size={16} />
+                识别下一批标题
+              </button>
+            )}
         </div>
+        {!pending &&
+          scan &&
+          s.config.mode !== 'rules' &&
+          s.config.readContent &&
+          (scan.remaining > 0 || indexing.phase !== 'idle') && (
+            <div className={'index-bar ' + indexing.phase}>
+              <i
+                aria-hidden="true"
+                style={{ width: (indexing.total ? (100 * indexing.processed) / indexing.total : 0) + '%' }}
+              />
+              <ScanText size={17} />
+              {isReading ? (
+                <>
+                  <strong>
+                    {indexing.phase === 'paused' ? '已暂停' : '后台识别'} {indexing.processed} /{' '}
+                    {indexing.total}
+                  </strong>
+                  <span>{s.paused ? '请先从圆环恢复整理' : '可返回圆环，当前预览保持不变'}</span>
+                  <span className="grow" />
+                  {indexing.phase === 'running' ? (
+                    <button className="plain" onClick={() => indexControl('pause')}>
+                      <CirclePause size={16} />
+                      暂停识别
+                    </button>
+                  ) : (
+                    <button className="plain" disabled={s.paused} onClick={() => indexControl('resume')}>
+                      <CirclePlay size={16} />
+                      继续识别
+                    </button>
+                  )}
+                  <button className="plain" onClick={() => indexControl('stop')}>
+                    <CircleStop size={16} />
+                    停止
+                  </button>
+                </>
+              ) : indexing.phase === 'finished' ? (
+                <>
+                  <strong>识别完成</strong>
+                  <span>
+                    已检查 {indexing.processed} 份
+                    {indexing.skipped ? ' · ' + indexing.skipped + ' 份需核对或跳过' : ''}
+                  </span>
+                  <span className="grow" />
+                  <button className="plain accent" onClick={() => indexControl('dismiss')}>
+                    更新预览 <ArrowRight size={16} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <strong>还有 {scan.remaining.toLocaleString()} 份可读标题</strong>
+                  <span>
+                    {scan.indexed > 0 ? '已检查 ' + scan.indexed + ' 份 · ' : ''}只在本机读取，不会移动文件
+                  </span>
+                  <span className="grow" />
+                  <button
+                    className="plain accent"
+                    title={s.paused ? '请先恢复整理' : '可切回圆环或最小化窗口'}
+                    disabled={s.paused}
+                    onClick={() => indexControl('start')}
+                  >
+                    后台识别全部标题 <ArrowRight size={15} />
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         {activeGroup ? (
           <div className="group-strip focused-group">
             <button onClick={() => focusGroup('')} aria-label="取消分组筛选">
@@ -841,8 +1092,12 @@ export function ReviewPage({
         ) : (
           groupOptions.length > 0 && (
             <div className="group-strip">
-              <span>建议成组</span>
-              {groupOptions.map(([key, group]) => {
+              {groupOptions.length > 3 ? (
+                <DossierBrowser options={groupOptions} pick={focusGroup} s={s} />
+              ) : (
+                <span>建议成组</span>
+              )}
+              {groupOptions.slice(0, 8).map(([key, group]) => {
                 const first = group[0]
                 const dest = readable(dirname(first.to!), s)
                 const origin = readable(dirname(first.from), s)
@@ -873,7 +1128,7 @@ export function ReviewPage({
             onClick={() => select(new Set(allOn ? [] : ready.map((i) => i.id)))}
             aria-label="选择全部可归档文件"
           >
-            <Checkmark on={allOn} />
+            <Checkmark on={allOn} partial={!allOn && selected.size > 0} />
           </button>
           <span>原文件</span>
           <span>建议名称与去向</span>

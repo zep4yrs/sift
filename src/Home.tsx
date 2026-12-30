@@ -1,5 +1,7 @@
+import { collections, reviewSummary } from './library'
+import { Steps } from './Batch'
 import { useEffect, useMemo, useState } from 'react'
-import { call, basename, dirname, readable, type Entry, type Kind } from './api'
+import { call, basename, dirname, readable, bytes, type Entry, type Kind } from './api'
 import { Orbit, type Spoke } from './Ring'
 import {
   kinds,
@@ -53,14 +55,15 @@ function Counter({ value, reduced }: { value: number; reduced: boolean }) {
   )
 }
 export function Home({ s, go, task, refresh, history, review, undo, setup, enter, leave, notify }: Props) {
-  const [theme, setTheme] = useState<'type' | 'topic'>('type')
+  const [view, setTheme] = useState<'type' | 'topic' | null>(null)
   const [example, setExample] = useState(0)
   const [bounds, setBounds] = useState(false)
   const [allGroups, showGroups] = useState(false)
   const [match, matchGroups] = useState('')
+  const [groupPage, setGroupPage] = useState(0)
   const done = useMemo(() => s.entries.filter((e) => e.status === 'moved'), [s.entries])
   const latest = done[0]
-  const pending = s.inbox.filter((i) => i.state !== 'waiting')
+  const pending = useMemo(() => reviewSummary(s.inbox), [s.inbox])
   const waiting = s.inbox.find((i) => i.state === 'waiting')
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
@@ -78,15 +81,42 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
     return () => clearInterval(t)
   }, [s.active, s.config.reduceMotion])
   const [exampleKind, from, to, path] = examples[example]
-  const groups = useMemo(() => {
-    const map = new Map<string, Entry[]>()
-    for (const entry of done) {
-      const key = dirname(entry.destination)
-      if (!map.has(key)) map.set(key, [])
-      map.get(key)!.push(entry)
+  const groups = useMemo(() => collections(done), [done])
+  const shownGroups = useMemo(() => {
+    const q = match.trim().toLowerCase()
+    if (!q || !allGroups) return groups
+    return groups.filter(
+      (g) =>
+        [g.name, ...g.folders.map((f) => readable(f, s)), readable(g.source, s)]
+          .join(' ')
+          .toLowerCase()
+          .includes(q) ||
+        g.entries.some((e) =>
+          [basename(e.destination), basename(e.source), e.heading].join(' ').toLowerCase().includes(q),
+        ),
+    )
+  }, [groups, match, s, allGroups])
+  const currentGroupPage = Math.max(0, Math.min(groupPage, Math.ceil(shownGroups.length / 24) - 1))
+  const theme = view ?? (groups.length >= 3 ? 'topic' : 'type')
+  const activeCollection = groups.findIndex((group) => group.entries.some((e) => e.id === latest?.id))
+  const summary = (rows: Entry[]) => {
+    if (!rows.length) return undefined
+    const locations = new Set(rows.map((e) => dirname(e.destination)))
+    const formats = [
+      ...new Set(
+        rows.map((e) =>
+          e.directory ? '目录' : basename(e.destination).split('.').at(-1)?.toUpperCase() || '文件',
+        ),
+      ),
+    ]
+    return {
+      total: bytes(rows.reduce((n, i) => n + i.size, 0)),
+      recent: basename(rows[0].destination),
+      place:
+        locations.size === 1 ? readable(dirname(rows[0].destination), s) : locations.size + ' 个归档位置',
+      format: formats.length === 1 ? formats[0] : formats.length + ' 种格式',
     }
-    return [...map].sort((a, b) => b[1].length - a[1].length)
-  }, [done])
+  }
   const spokes = useMemo(
     () =>
       kinds.map((kind, i): Spoke => {
@@ -94,21 +124,32 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
         if (theme === 'topic' && groups.length) {
           const g = groups[i]
           if (i === 5 && groups.length > 6)
-            return { kind, label: '更多分组', count: groups.slice(5).reduce((a, g) => a + g[1].length, 0) }
+            return {
+              kind,
+              label: '更多分组',
+              count: groups.slice(5).reduce((a, g) => a + g.entries.length, 0),
+            }
           if (g) {
-            const label = basename(g[0])
-            const display = ['来自下载', '已归档', '收件箱'].includes(label)
-              ? basename(dirname(g[0])) || label
-              : ['试卷与答案', '期末模拟试卷'].includes(label)
-                ? basename(dirname(g[0]))
-                : label
-            return { kind, label: display, count: g[1].length, title: readable(g[0], s), path: g[0] }
+            const display = g.name.split(' / ')[0].replace(/期末模拟试卷$/, '') || g.name
+            const detail = g.folders.length > 1 ? g.folders.length + ' 个位置' : readable(g.folders[0], s)
+            const overview = summary(g.entries)
+            const sub = g.folders.length > 1 ? detail : overview?.format
+            return {
+              kind,
+              label: display,
+              count: g.entries.length,
+              title: g.name + ' · ' + detail,
+              path: g.id,
+              sub,
+              overview,
+            }
           }
           return { kind, label: '', count: 0 }
         }
-        return { kind, label: labels[kind], count: done.filter((e) => e.kind === kind).length }
+        const rows = done.filter((e) => e.kind === kind)
+        return { kind, label: labels[kind], count: rows.length, overview: summary(rows) }
       }),
-    [done, groups, theme, s],
+    [done, groups, theme, s.active, s.places],
   )
   const pick = (spoke: Spoke) => {
     if (!s.active) {
@@ -116,9 +157,10 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       return
     }
     if (theme === 'topic' && groups.length) {
-      if (spoke.path) history('dir:' + spoke.path)
+      if (spoke.path) history('group:' + spoke.path)
       else {
         matchGroups('')
+        setGroupPage(0)
         showGroups(true)
       }
       return
@@ -149,6 +191,18 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       : s.waiting
         ? '正在观察'
         : '自动整理中'
+  const progress = s.indexing
+  const indexing = progress.phase !== 'idle'
+  const progressPct = progress.total ? Math.round((100 * progress.processed) / progress.total) : 0
+  const openIndex = async () => {
+    if (progress.phase === 'finished') {
+      await task('', async () => {
+        await call('index_control', { action: 'dismiss' })
+        await refresh()
+      })
+    }
+    review()
+  }
   const remaining = Math.max(0, (waiting?.remaining ?? 0) - Math.floor((now - updated) / 1000))
   const latestName = latest ? basename(latest.source) : ''
   const latestTarget = latest ? basename(latest.destination) : ''
@@ -160,7 +214,14 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
           open={pick}
           reduced={s.config.reduceMotion}
           paused={s.paused}
-          active={!s.active ? exampleKind : (waiting?.kind ?? latest?.kind)}
+          active={
+            !s.active
+              ? exampleKind
+              : theme === 'topic' && groups.length
+                ? kinds[Math.min(5, Math.max(activeCollection, 0))]
+                : (waiting?.kind ?? latest?.kind)
+          }
+          progress={indexing ? progressPct / 100 : undefined}
           motionKey={!s.active ? String(example) : latest?.id}
         >
           {!s.active ? (
@@ -192,17 +253,26 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
                 {s.paused ? <Play size={12} /> : <Pause className="hover-only" size={12} />}
               </button>
               <button
-                className="total"
-                onClick={() => history()}
-                aria-label={'已归档 ' + done.length + ' 项，查看历史'}
+                className={'total' + (indexing ? ' index-pct' : '')}
+                onClick={indexing ? openIndex : () => history()}
+                aria-label={indexing ? '查看识别进度' : '已归档 ' + done.length + ' 项，查看历史'}
               >
-                <Counter value={done.length} reduced={s.config.reduceMotion} />
-                <span>已归档</span>
+                <Counter value={indexing ? progressPct : done.length} reduced={s.config.reduceMotion} />
+                <span>
+                  {indexing
+                    ? progress.phase === 'finished'
+                      ? '识别完成'
+                      : progress.phase === 'paused'
+                        ? '识别暂停'
+                        : '正在识别'
+                    : '已归档'}
+                </span>
               </button>
-              {pending.length ? (
+              {pending.files ? (
                 <button onClick={() => go('pending')} className="attention">
                   <span className="orange-dot" />
-                  {pending.length} 待核对
+                  {pending.files} 待核对
+                  {pending.decisions < pending.files ? <small>{pending.decisions} 次决定</small> : null}
                   <ArrowUpRight size={17} />
                 </button>
               ) : (
@@ -229,6 +299,33 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
               {path}
             </div>
           </div>
+        ) : indexing ? (
+          <button className={'receipt index-status ' + progress.phase} onClick={openIndex}>
+            <div className="receipt-name">
+              <ScanText size={21} />
+              <strong>
+                {progress.phase === 'finished'
+                  ? '识别完成'
+                  : progress.phase === 'paused'
+                    ? '识别已暂停'
+                    : '正在本机识别标题'}
+              </strong>
+              <span>
+                {progress.processed} / {progress.total}
+              </span>
+              <ArrowUpRight size={15} />
+            </div>
+            <div className="index-track">
+              <i style={{ width: progressPct + '%' }} />
+            </div>
+            <div className="receipt-path">
+              {progress.phase === 'finished'
+                ? '查看分组和命名建议'
+                : progress.phase === 'paused'
+                  ? '查看识别任务'
+                  : '存量文件保持原位'}
+            </div>
+          </button>
         ) : waiting ? (
           <button className="receipt" onClick={() => go('pending')}>
             <div className="receipt-name">
@@ -254,14 +351,24 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
           >
             <div className="receipt-name">
               <KindIcon kind={latest.kind} folder={latest.directory} />
-              <span>{latestName}</span>
-              {latestTarget !== latestName && (
+              {lastBatch.length > 1 &&
+              latest.project &&
+              lastBatch.every((e) => e.project === latest.project) ? (
+                <strong>
+                  {latest.project} · 新增 {lastBatch.length} 份
+                </strong>
+              ) : (
                 <>
-                  <ArrowRight size={16} />
-                  <strong>{latestTarget}</strong>
+                  <span>{latestName}</span>
+                  {latestTarget !== latestName && (
+                    <>
+                      <ArrowRight size={16} />
+                      <strong>{latestTarget}</strong>
+                    </>
+                  )}
+                  {lastBatch.length > 1 && <em>等 {lastBatch.length} 项</em>}
                 </>
               )}
-              {lastBatch.length > 1 && <em>等 {lastBatch.length} 项</em>}
             </div>
             <div className="receipt-path">
               <span>{readable(dirname(latest.destination), s)}</span>
@@ -346,7 +453,10 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
         </div>
       )}
       {s.notices.length > 0 && (
-        <button className="notice-bar" onClick={() => go('prefs')}>
+        <button
+          className="notice-bar"
+          onClick={() => (s.entries.some((e) => e.status === 'conflict') ? history('conflict') : go('prefs'))}
+        >
           {s.notices.at(-1)}
           <ArrowUpRight size={15} />
         </button>
@@ -356,25 +466,34 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
           <label className="field">
             <input
               type="search"
-              placeholder="查找分组或文件夹"
+              placeholder="查找组名、文件夹或文件名"
               value={match}
-              onChange={(e) => matchGroups(e.target.value)}
+              onChange={(e) => {
+                matchGroups(e.target.value)
+                setGroupPage(0)
+              }}
             />
           </label>
-          <div className="all-groups">
-            {groups
-              .filter(([dir]) => readable(dir, s).toLowerCase().includes(match.trim().toLowerCase()))
-              .map(([dir, rows]) => (
-                <button key={dir} onClick={() => history('dir:' + dir)}>
-                  <KindIcon kind={rows[0].kind} folder size={20} />
-                  <span className="info-lines">
-                    <strong>{basename(dir)}</strong>
-                    <small>{readable(dir, s)}</small>
-                  </span>
-                  <b>{rows.length}</b>
-                  <ArrowUpRight size={16} />
-                </button>
-              ))}
+          <div className="batch-tools">
+            <span>{shownGroups.length} 组</span>
+            <Steps page={currentGroupPage} size={24} total={shownGroups.length} move={setGroupPage} />
+          </div>
+          <div className="all-groups" key={currentGroupPage + ':' + match}>
+            {!shownGroups.length && <p className="dialog-copy">没有匹配的资料组，试试原文件名。</p>}
+            {shownGroups.slice(currentGroupPage * 24, (currentGroupPage + 1) * 24).map((g) => (
+              <button key={g.id} onClick={() => history('group:' + g.id)}>
+                <KindIcon kind={g.entries[0].kind} folder size={20} />
+                <span className="info-lines">
+                  <strong>{g.name}</strong>
+                  <small>
+                    {readable(g.source, s)} →{' '}
+                    {g.folders.length > 1 ? g.folders.length + ' 个位置' : readable(g.folders[0], s)}
+                  </small>
+                </span>
+                <b>{g.entries.length}</b>
+                <ArrowUpRight size={16} />
+              </button>
+            ))}
           </div>
         </Overlay>
       )}

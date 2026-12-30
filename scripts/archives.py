@@ -47,6 +47,10 @@ def main():
         package(location/f'拾序-Sift-{VERSION}{("-"+edition) if edition else ""}-免安装.zip',
                 [(location/name,name) for name in files])
     make_source()
+    write_checksums()
+
+
+def write_checksums():
     for location in [DEST/'Lite',DEST]:
         files=[p for p in location.iterdir() if p.is_file() and p.name!='SHA256SUMS.txt' and p.suffix in ['.exe','.zip','.mp4','.md','.txt']]
         (location/'SHA256SUMS.txt').write_bytes(''.join(f'{checksum(p)}  {p.name}\n' for p in sorted(files)).encode('utf-8'))

@@ -204,6 +204,7 @@ pub fn read(dir: &Path, path: &Path, stamp: &Stamp, cancel: &AtomicBool) -> Resu
     Ok(Reading {
         text: heading.into(),
         source: "GLM-OCR · 首页上部 · 需确认".into(),
+        tone: String::new(),
         uncertain: true,
     })
 }

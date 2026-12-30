@@ -123,12 +123,22 @@ impl Topic {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
+    #[serde(default)]
+    pub keep_index: bool,
+    #[serde(default)]
+    pub auto_index: bool,
+    #[serde(default)]
+    pub media_tags: bool,
+    #[serde(default)]
+    pub report_style: ReportStyle,
     pub sources: Vec<PathBuf>,
     pub routes: Vec<Route>,
     pub topics: Vec<Topic>,
     pub excluded: Vec<PathBuf>,
     pub mode: Mode,
     pub read_content: bool,
+    #[serde(default)]
+    pub use_history: bool,
     pub smart_names: bool,
     pub grace_secs: u32,
     pub tray: bool,
@@ -169,6 +179,15 @@ pub fn places(lab: Option<&Path>) -> Vec<Place> {
         })
         .collect()
 }
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportStyle {
+    #[default]
+    Company,
+    Year,
+    Short,
+    Adaptive,
+}
 impl Config {
     pub fn defaults(ps: &[Place]) -> Self {
         let routes = Kind::ALL
@@ -200,11 +219,19 @@ impl Config {
             excluded: vec![],
             mode: Mode::Smart,
             read_content: false,
+            use_history: true,
+            keep_index: false,
+            auto_index: false,
+            media_tags: false,
+            report_style: ReportStyle::Adaptive,
             smart_names: false,
             grace_secs: 300,
             tray: true,
             reduce_motion: false,
         }
+    }
+    pub fn may_save_titles(&self) -> bool {
+        self.keep_index && self.read_content && self.mode != Mode::Rules
     }
     pub fn blocked(&self, path: &Path) -> bool {
         self.excluded.iter().any(|d| child_of(path, d))
@@ -307,6 +334,10 @@ pub struct Draft {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Insight {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub media_folder: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tone: String,
     pub title: String,
     pub origin: String,
     pub topic: String,
@@ -332,6 +363,10 @@ pub enum State {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    #[serde(default)]
+    pub existing: bool,
+    #[serde(skip)]
+    pub existing_object: String,
     pub id: String,
     pub name: String,
     pub from: PathBuf,
@@ -367,6 +402,10 @@ pub struct Plan {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub heading: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tone: String,
     pub id: String,
     pub batch: String,
     pub source: PathBuf,
@@ -374,6 +413,8 @@ pub struct Entry {
     pub kind: Kind,
     pub reason: String,
     pub group: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
     pub time: i64,
     pub automatic: bool,
     pub status: String,
@@ -397,14 +438,25 @@ pub struct Record {
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub done: usize,
+    #[serde(default)]
+    pub stopped: usize,
     pub issues: Vec<String>,
     pub batch: String,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchProgress {
+    pub processed: usize,
+    pub total: usize,
+    pub done: usize,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scan {
     pub items: Vec<Item>,
     pub total: usize,
+    pub remaining: usize,
+    pub indexed: usize,
     pub folders: usize,
     pub ignored: usize,
     pub warnings: Vec<String>,

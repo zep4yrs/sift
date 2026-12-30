@@ -11,9 +11,27 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug)]
+pub(crate) struct Interrupted;
+impl std::fmt::Display for Interrupted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("操作结果需复核，已暂停后续整理。请检查磁盘空间及整理历史")
+    }
+}
+impl std::error::Error for Interrupted {}
+#[derive(Debug)]
+pub(crate) struct UnboundDirectory;
+impl std::fmt::Display for UnboundDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("发现未获授权的同名目录，请先确认去向")
+    }
+}
+impl std::error::Error for UnboundDirectory {}
 pub fn empty_item(path: &Path, s: &Stamp) -> Item {
     Item {
         id: id(),
+        existing: false,
+        existing_object: String::new(),
         name: label(path),
         from: path.to_owned(),
         to: None,
@@ -29,9 +47,11 @@ pub fn empty_item(path: &Path, s: &Stamp) -> Item {
         remaining: 0,
     }
 }
+type TargetChain = (Vec<Binding>, Vec<PathBuf>);
 #[derive(Default)]
 pub struct Paths {
-    cache: HashMap<String, (Vec<Binding>, Vec<PathBuf>)>,
+    cache: HashMap<(String, String, bool), TargetChain>,
+    suggestions: crate::project_memory::Suggestions,
 }
 impl Paths {
     fn target(
@@ -42,7 +62,7 @@ impl Paths {
         store: &Store,
         explicit: bool,
     ) -> Result<(Vec<Binding>, Vec<PathBuf>)> {
-        let k = key(dest);
+        let k = (key(root), key(dest), explicit);
         if let Some(value) = self.cache.get(&k) {
             return Ok(value.clone());
         }
@@ -67,7 +87,7 @@ impl Paths {
             } else if child_of(&b.path, root) && !explicit {
                 ensure!(
                     store.managed(&b.path)?.is_some_and(|o| o == b.object),
-                    "发现未获授权的同名目录，请先确认去向"
+                    UnboundDirectory
                 );
             }
         }
@@ -151,20 +171,53 @@ impl Plan {
     ) -> Result<()> {
         let item = &mut self.item;
         let c = &a.config;
-        let p = &item.from;
         item.insight = insight;
+        if c.read_content
+            && c.media_tags
+            && c.mode != Mode::Rules
+            && !item.insight.media_folder.is_empty()
+        {
+            if let Some(r) = c.routes.iter().find(|r| r.enabled && r.kind == item.kind) {
+                item.group.clone_from(&item.insight.topic);
+                item.automatic = false;
+                item.reason = format!("{} · 建议归组，待你确认", item.insight.origin);
+                let folder = item.insight.media_folder.clone();
+                let name = if c.smart_names && !item.insight.suggestion.is_empty() {
+                    item.insight.suggestion.clone()
+                } else {
+                    item.name.clone()
+                };
+                return self.target(
+                    a,
+                    store,
+                    cache,
+                    Proposed {
+                        root: &r.root,
+                        folder: &folder,
+                        name: &name,
+                        explicit: false,
+                    },
+                );
+            }
+        }
         // A content hypothesis is not a batch selection. Only the route that
         // actually supplies the destination may attach a group.
         item.group.clear();
         let mut matches = vec![];
         let mut negative = false;
         for t in c.topics.iter().filter(|_| c.mode != Mode::Rules) {
-            match recognition::applies(t, p, &item.insight) {
+            match recognition::applies(t, &item.from, &item.insight) {
                 Match::Yes => matches.push(t),
                 Match::Blocked => negative = true,
                 Match::None => {}
             }
         }
+        // A negative example or two competing rules must also block bulk selection.
+        item.insight.conflict |= negative || matches.len() > 1;
+        cache
+            .suggestions
+            .name(c, store, item, !matches.is_empty())?;
+        let p = &item.from;
         let route = c.routes.iter().find(|r| r.kind == item.kind && r.enabled);
         let mut proposed_name = item.name.clone();
         let (root, folder, grant, why) =
@@ -227,27 +280,43 @@ impl Plan {
                     format!("{} · 按已选类型归档", r.kind.title())
                 };
                 let mut folder = r.folder.clone();
-                if !topic_conflict && c.mode != Mode::Rules && !item.insight.bundle.is_empty() {
+                if !topic_conflict
+                    && c.mode != Mode::Rules
+                    && (!item.insight.bundle.is_empty() || c.use_history)
+                {
                     if let Some(docs) = c
                         .routes
                         .iter()
                         .find(|r| r.enabled && r.kind == Kind::Document)
                     {
-                        item.group.clone_from(&item.insight.bundle);
-                        item.reason = format!("多种格式共享「{}」，建议放在一起", item.group);
-                        item.automatic = false;
-                        let folder = format!("项目资料\\{}", item.group);
-                        return self.target(
-                            a,
-                            store,
-                            cache,
-                            Proposed {
-                                root: &docs.root,
-                                folder: &folder,
-                                name: &proposed_name,
-                                explicit: false,
-                            },
-                        );
+                        if let Some(choice) = cache.suggestions.route(a, store, docs, item)? {
+                            item.group.clone_from(&choice.project);
+                            item.insight.bundle.clone_from(&choice.project);
+                            item.reason = choice.reason;
+                            if c.smart_names && !item.insight.suggestion.is_empty() {
+                                proposed_name.clone_from(&item.insight.suggestion);
+                            }
+                            item.automatic = false;
+                            self.target(
+                                a,
+                                store,
+                                cache,
+                                Proposed {
+                                    root: &docs.root,
+                                    folder: &choice.folder,
+                                    name: &proposed_name,
+                                    explicit: choice.pinned.is_some(),
+                                },
+                            )?;
+                            if let Some(pin) = choice.pinned {
+                                crate::project_memory::check_destination(
+                                    &pin,
+                                    &self.parents,
+                                    self.item.to.as_deref().context("无历史去向")?,
+                                )?;
+                            }
+                            return Ok(());
+                        }
                     }
                 }
                 if !topic_conflict
@@ -423,6 +492,8 @@ impl Plan {
         {
             new.item.group.clear();
         }
+        new.item.existing = false;
+        new.item.existing_object.clear();
         new.item.reason = "手动确认本次名称和去向".into();
         new.item.state = State::Review;
         new.item.automatic = false;
@@ -463,7 +534,14 @@ fn make_parents(
     }
     Ok(parents)
 }
-pub fn apply(db: &Store, plan: &Plan, a: &Active, batch: &str, automatic: bool) -> Result<Entry> {
+pub(crate) fn apply(
+    db: &Store,
+    plan: &Plan,
+    a: &Active,
+    batch: &str,
+    automatic: bool,
+    checks: &mut guard::BatchChecks,
+) -> Result<Entry> {
     let item = &plan.item;
     let from = &item.from;
     ensure!(
@@ -492,12 +570,16 @@ pub fn apply(db: &Store, plan: &Plan, a: &Active, batch: &str, automatic: bool) 
         "来源或目标已受保护"
     );
     let mut locks = HeldDirs::lock(&plan.parents)?;
-    guard::verify_root(a, parent)?;
+    guard::verify_batch_root(a, parent, checks)?;
     ensure!(
-        !guard::has_project_ancestor(to.parent().context("目标目录不可用")?),
+        !checks.has_project(to.parent().context("目标目录不可用")?, Some(parent)),
         "发现工程标志"
     );
     ensure!(guard::regular(from)? == plan.stamp, "原文件已变化，请刷新");
+    ensure!(
+        item.directory || !guard::has_companion(from),
+        "出现同名配套文件，整套保留原位"
+    );
     guard::absent(to)?;
     if let Some(expected) = &plan.tree {
         ensure!(
@@ -523,6 +605,8 @@ pub fn apply(db: &Store, plan: &Plan, a: &Active, batch: &str, automatic: bool) 
         format!("{} · {}", item.reason, item.insight.origin)
     };
     let entry = Entry {
+        tone: String::new(),
+        heading: String::new(),
         id: id(),
         batch: batch.into(),
         source: from.clone(),
@@ -530,6 +614,7 @@ pub fn apply(db: &Store, plan: &Plan, a: &Active, batch: &str, automatic: bool) 
         kind: item.kind,
         reason: evidence,
         group: item.group.clone(),
+        project: item.insight.bundle.clone(),
         time: now(),
         automatic,
         status: "prepared".into(),
@@ -546,26 +631,30 @@ pub fn apply(db: &Store, plan: &Plan, a: &Active, batch: &str, automatic: bool) 
         revision: a.revision.clone(),
         digest,
     };
-    db.save(&rec)?;
-    db.hold(&rec.stamp.object, "已归档，移回后不再自动处理")?;
+    db.save(&rec).context(Interrupted)?;
     if let Err(e) = moving.rename(to) {
         rec.entry.status = "cancelled".into();
         rec.entry.note = e.to_string();
-        db.save(&rec)?;
+        db.save(&rec).context(Interrupted)?;
         return Err(e);
     }
     if !guard::stamp(to).is_ok_and(|s| s == plan.stamp) || guard::absent(from).is_err() {
         rec.entry.status = "conflict".into();
         rec.entry.note = "移动后两端状态发生变化，需检查".into();
-        db.save(&rec)?;
-        bail!("移动后未能核实现场，请检查记录")
+        db.finish(&rec, None).context(Interrupted)?;
+        return Err(Interrupted.into());
     }
     rec.entry.status = "moved".into();
-    db.save(&rec)?;
+    db.finish(&rec, a.config.may_save_titles().then_some(&item.insight))
+        .context(Interrupted)?;
     Ok(rec.entry)
 }
-pub fn undo(db: &Store, a: &Active, op: &str) -> Result<Entry> {
-    let mut rec = db.record(op)?;
+pub(crate) fn undo(
+    db: &Store,
+    a: &Active,
+    mut rec: Record,
+    checks: &mut guard::BatchChecks,
+) -> Result<Entry> {
     ensure!(rec.entry.status == "moved", "该记录已撤销或需要人工核实");
     let from = rec.entry.destination.clone();
     let to = rec.entry.source.clone();
@@ -577,12 +666,16 @@ pub fn undo(db: &Store, a: &Active, op: &str) -> Result<Entry> {
     guard::root_ok(to.parent().context("路径无效")?)?;
     let _locks = HeldDirs::lock(&rec.parents)?;
     ensure!(
-        !guard::has_project_ancestor(to.parent().unwrap())
-            && !guard::has_project_ancestor(from.parent().unwrap()),
+        !checks.has_project(to.parent().unwrap(), None)
+            && !checks.has_project(from.parent().unwrap(), to.parent()),
         "目录已成为工程，不能自动恢复"
     );
     guard::absent(&to).context("原名被占用，两份文件都已保留")?;
     let current = guard::regular(&from).context("原归档件已不在记录位置")?;
+    ensure!(
+        rec.entry.directory || !guard::has_companion(&from),
+        "归档后出现同名配套文件，保持原位"
+    );
     ensure!(current == rec.stamp, "归档后文件已被编辑或替换，保留现状");
     if let Some(expected) = &rec.tree {
         ensure!(
@@ -599,21 +692,22 @@ pub fn undo(db: &Store, a: &Active, op: &str) -> Result<Entry> {
         ensure!(moving.digest()? == *digest, "文件内容已变化，已停止恢复")
     }
     rec.entry.status = "restoring".into();
-    db.save(&rec)?;
-    db.hold(&rec.stamp.object, "已恢复到原位")?;
+    db.save(&rec).context(Interrupted)?;
     if let Err(e) = moving.rename(&to) {
         rec.entry.status = "moved".into();
-        db.save(&rec)?;
+        db.save(&rec).context(Interrupted)?;
         return Err(e);
     }
-    ensure!(
-        guard::stamp(&to)? == rec.stamp && guard::absent(&from).is_ok(),
-        "恢复后需复核两端状态"
-    );
+    if !guard::stamp(&to).is_ok_and(|s| s == rec.stamp) || guard::absent(&from).is_err() {
+        rec.entry.status = "conflict".into();
+        rec.entry.note = "恢复后两端状态发生变化，需检查".into();
+        db.finish(&rec, None).context(Interrupted)?;
+        return Err(Interrupted.into());
+    }
     rec.entry.status = "undone".into();
     rec.entry.reverted = Some(now());
     rec.entry.note.clear();
-    db.save(&rec)?;
+    db.finish(&rec, None).context(Interrupted)?;
     Ok(rec.entry)
 }
 pub fn tidy_empty(db: &Store, batch: &str) -> Result<()> {

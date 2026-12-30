@@ -1,7 +1,47 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { type Kind } from './api'
 import { KindIcon, colors, kinds } from './ui'
-export type Spoke = { kind: Kind; label: string; count?: number; title?: string; path?: string }
+import {
+  Archive,
+  AudioLines,
+  BookOpen,
+  Camera,
+  Files,
+  FolderKanban,
+  GraduationCap,
+  Layers3,
+  Presentation,
+  ReceiptText,
+  Route,
+  type LucideIcon,
+} from 'lucide-react'
+export type Spoke = {
+  kind: Kind
+  label: string
+  count?: number
+  title?: string
+  path?: string
+  sub?: string
+  overview?: { total: string; recent: string; format: string; place: string }
+}
+function SubjectMark({ s }: { s: Spoke }) {
+  if (!s.path) return <KindIcon kind={s.kind} size={26} />
+  const options: [RegExp, LucideIcon][] = [
+    [/课程|试卷|代数|数学|笔记|学习|讲义/, GraduationCap],
+    [/压缩|安装|软件/, Archive],
+    [/视频|演示|路演/, Presentation],
+    [/论文|阅读|文献|电子书/, BookOpen],
+    [/音乐|乐团|艺人|专辑/, AudioLines],
+    [/照片|图像|图片|相册| 年 [01]\d 月/, Camera],
+    [/行程|机票|车票|出行/, Route],
+    [/合同|报告|发票|票据|财务/, ReceiptText],
+    [/项目|计划|工程/, FolderKanban],
+  ]
+  const Icon =
+    options.find(([re]) => re.test(s.label))?.[1] ?? (s.overview?.format.includes('种') ? Layers3 : Files)
+  return <Icon size={26} color="var(--ink)" strokeWidth={1.75} />
+}
+
 type RingProps = {
   spokes: Spoke[]
   active?: Kind
@@ -10,6 +50,7 @@ type RingProps = {
   focus?: Kind | null
   phase?: number
   motionKey?: string
+  progress?: number
 }
 const radians = Math.PI / 180
 // Four independently spaced bands rotate their colour accents around fixed category anchors.
@@ -193,14 +234,19 @@ function build(spokes: Spoke[]) {
   }
   return rows
 }
-export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey }: RingProps) {
+export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey, progress }: RingProps) {
   const el = useRef<HTMLCanvasElement>(null)
-  const opts = useRef({ focus, phase, active, paused })
-  opts.current = { focus, phase, active, paused }
+  const opts = useRef({ focus, phase, active, paused, progress })
+  opts.current = { focus, phase, active, paused, progress }
   const burst = useRef(0)
   useEffect(() => {
     burst.current = performance.now()
   }, [motionKey, active])
+  const intro = useRef(0)
+  const repaint = useRef<() => void>(() => {})
+  useEffect(() => {
+    repaint.current()
+  }, [focus, progress, phase, active])
   const seedKey = spokes.map((s) => (s.count ?? 1) + s.kind).join('|')
   useEffect(() => {
     const canvas = el.current
@@ -213,7 +259,8 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey 
       raf = 0,
       last = -1000
     const media = matchMedia('(prefers-reduced-motion: reduce)')
-    const start = performance.now()
+    if (!intro.current) intro.current = performance.now()
+    const start = intro.current
     function resize() {
       if (!canvas) return
       w = canvas.clientWidth
@@ -226,11 +273,11 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey 
     function render(t: number) {
       if (!ctx || !canvas || !w || document.hidden) return
       const quiet = reduced || media.matches
-      const { focus, active, paused, phase } = opts.current
+      const { focus, active, paused, phase, progress } = opts.current
       const focusIdx = focus ? kinds.indexOf(focus) : -1,
         activeIdx = active ? kinds.indexOf(active) : -1
       const time = quiet || paused ? 0 : t * 0.001
-      const sweep = quiet ? 1 : Math.min(1, (t - start) / 860)
+      const sweep = quiet || paused ? 1 : Math.min(1, (t - start) / 860)
       const event = (t - burst.current) / 1550
       const size = w * dpr,
         scale = size / 820
@@ -287,6 +334,63 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey 
         }
       }
       ctx.globalAlpha = 1
+      // The fixed inner rail shows a real fraction, independent of the
+      // moving highlight. It stays meaningful with reduced motion enabled.
+      if (progress != null) {
+        ctx.lineCap = 'round'
+        const angle = -Math.PI / 2 + Math.PI * 2 * progress
+        ctx.lineWidth = 2.5
+        ctx.strokeStyle = '#ebeff8'
+        ctx.beginPath()
+        ctx.arc(0, 0, 187, 0, 2 * Math.PI)
+        ctx.stroke()
+        ctx.lineWidth = 4.2
+        ctx.strokeStyle = progress >= 1 ? '#04be72' : '#164cff'
+        ctx.beginPath()
+        ctx.arc(0, 0, 187, -Math.PI / 2, angle)
+        ctx.stroke()
+        ctx.fillStyle = ctx.strokeStyle
+        ctx.beginPath()
+        ctx.arc(187 * Math.cos(angle), 187 * Math.sin(angle), 4, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      if (!quiet && !paused) {
+        const scanning = progress != null && progress < 1
+        // A bounded set of particles, even for very large directories.
+        const amount = scanning ? 42 : 18
+        for (let j = 0; j < amount; j++) {
+          const v = seed(j + 219)
+          const travel = (v + time * (scanning ? 0.285 : 0.073)) % 1
+          const d = travel * 2 * Math.PI + seed(j + 15) * 3.1
+          const r = scanning ? 199 + (1 - travel) * 168 : 365 + 21 * v + 8 * Math.sin(time * 1.4 + j)
+          const alpha = Math.sin(travel * Math.PI) ** 2
+          ctx.globalAlpha = alpha * (scanning ? 0.9 : 0.65)
+          ctx.fillStyle = palette[j % 6]
+          ctx.beginPath()
+          ctx.arc(Math.cos(d) * r, Math.sin(d) * r, 1.15 + 1.6 * v, 0, 2 * Math.PI)
+          ctx.fill()
+        }
+        if (activeIdx >= 0 && event >= 0 && event < 1) {
+          const center = anchors[activeIdx] * radians - Math.PI / 2
+          for (let j = 0; j < 32; j++) {
+            const t = Math.min(1, Math.max(0, (event - seed(j + 70) * 0.34) * 1.55))
+            const angle = center + (seed(j + 120) - 0.5) * 0.94 * (1 - t) + Math.sin(t * Math.PI) * 0.21
+            const radius = 213 + t * 163 + seed(j + 621) * 9
+            ctx.globalAlpha = Math.sin(t * Math.PI) * 0.8
+            ctx.fillStyle = palette[activeIdx]
+            ctx.beginPath()
+            ctx.arc(
+              Math.cos(angle) * radius,
+              Math.sin(angle) * radius,
+              1.6 + seed(j + 27) * 1.5,
+              0,
+              2 * Math.PI,
+            )
+            ctx.fill()
+          }
+        }
+        ctx.globalAlpha = 1
+      }
     }
     function draw(t: number) {
       if (document.hidden) return
@@ -304,6 +408,9 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey 
         raf = requestAnimationFrame(draw)
       }
     }
+    repaint.current = () => {
+      if (reduced || media.matches || opts.current.paused) render(performance.now())
+    }
     const ro = new ResizeObserver(resize)
     ro.observe(canvas)
     document.addEventListener('visibilitychange', resume)
@@ -312,11 +419,12 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey 
     resume()
     return () => {
       cancelAnimationFrame(raf)
+      repaint.current = () => {}
       ro.disconnect()
       document.removeEventListener('visibilitychange', resume)
       media.removeEventListener('change', resume)
     }
-  }, [seedKey, reduced, paused, phase != null])
+  }, [seedKey, reduced, paused])
   return <canvas className="ring-canvas" ref={el} aria-hidden="true" />
 }
 export function Orbit({
@@ -326,6 +434,7 @@ export function Orbit({
   paused,
   active,
   children,
+  progress,
   motionKey,
 }: {
   spokes: Spoke[]
@@ -335,10 +444,38 @@ export function Orbit({
   active?: Kind
   children: React.ReactNode
   motionKey?: string
+  progress?: number
 }) {
   const [hover, setHover] = useState<Kind | null>(null)
+  const focused = spokes.find((s) => s.kind === hover && s.label)
+  const current = focused?.overview
+  function at(e: React.MouseEvent<HTMLDivElement>) {
+    if (e.target !== e.currentTarget || progress != null) return null
+    const bounds = e.currentTarget.getBoundingClientRect()
+    const dx = ((e.clientX - bounds.left - bounds.width / 2) * 820) / bounds.width
+    const dy = ((e.clientY - bounds.top - bounds.height / 2) * 820) / bounds.height
+    const radius = Math.hypot(dx, dy)
+    if (radius < 197 || radius > 384) return null
+    const band = radius < 239 ? 0 : radius < 285 ? 1 : radius < 330 ? 2 : 3
+    const d = (Math.atan2(dx, -dy) / radians + 360) % 360
+    const k = spans[band].find(([a, b]) => d >= a && d < b)?.[2]
+    if (k == null || k > 5) return null
+    const hit = spokes[k]
+    return hit?.label && hit.overview ? hit : null
+  }
+  const inspect = progress == null && !!current
   return (
-    <div className="orbit">
+    <div
+      className={'orbit' + (inspect ? ' inspecting' : '')}
+      onMouseMove={(e) => {
+        if (e.target === e.currentTarget) setHover(at(e)?.kind ?? null)
+      }}
+      onMouseLeave={() => setHover(null)}
+      onClick={(e) => {
+        const spoke = at(e)
+        if (spoke) open(spoke)
+      }}
+    >
       <Ring
         spokes={spokes}
         reduced={reduced}
@@ -346,13 +483,14 @@ export function Orbit({
         active={active}
         focus={hover}
         motionKey={motionKey}
+        progress={progress}
       />
       {spokes.map(
         (s, i) =>
           s.label && (
             <button
               key={s.kind}
-              className={'spoke pos-' + i}
+              className={'spoke pos-' + i + (hover === s.kind ? ' highlighted' : '')}
               style={{ '--ink': colors[s.kind] } as CSSProperties}
               title={s.title ?? s.label}
               onClick={() => open(s)}
@@ -361,14 +499,34 @@ export function Orbit({
               onFocus={() => setHover(s.kind)}
               onBlur={() => setHover(null)}
             >
-              <KindIcon kind={s.kind} folder={!!s.path} size={26} />
+              <SubjectMark s={s} />
               <span>{s.label}</span>
+              {s.sub && <small>{s.sub}</small>}
               {s.count != null && <b>{s.count.toLocaleString()}</b>}
               <i />
             </button>
           ),
       )}
       <section className="hub">{children}</section>
+      {inspect && current && focused && (
+        <div
+          className="orbit-preview"
+          key={focused.kind}
+          style={{ '--ink': colors[focused.kind] } as CSSProperties}
+          aria-hidden="true"
+        >
+          <div>
+            <SubjectMark s={focused} />
+            <strong>{focused.label}</strong>
+          </div>
+          <b>{focused.count?.toLocaleString()}</b>
+          <span>
+            {current.total} · {current.format}
+          </span>
+          <p>{current.recent}</p>
+          <small>{current.place}</small>
+        </div>
+      )}
     </div>
   )
 }

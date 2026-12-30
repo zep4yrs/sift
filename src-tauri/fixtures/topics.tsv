@@ -1,0 +1,121 @@
+# 预期主题（- 为不判断，! 为冲突）	文件名	可选的提取标题
+课程学习	实验课件_第七周.pdf
+课程学习	化学_期中试卷_B卷.docx
+课程学习	日本語_课程表.xlsx
+课程学习	计算方法_习题与解析.pdf
+课程学习	Syllabus_Spring_2026.pdf
+课程学习	CalculusMidterm.pdf
+课程学习	001.pdf	大学化学期末试卷
+课程学习	008.docx	工程制图课程作业
+财务票据	2026-03_电子普通发票.pdf
+财务票据	打印机耗材_收据.jpg
+财务票据	04月_报销单.xlsx
+财务票据	尾款_付款凭证.png
+财务票据	E-Invoice_2026.pdf
+财务票据	TaxiReceipt_09.jpeg
+财务票据	005.png	增值税电子普通发票
+财务票据	未命名.pdf	办公耗材采购报销申请
+会议纪要	2026-01_会议记录.md
+会议纪要	运营周会纪要.docx
+会议纪要	会议议程_09.pdf
+会议纪要	月度例会纪要.txt
+会议纪要	Board_Meeting_Notes.docx
+会议纪要	Agenda-Q4.pdf
+会议纪要	006.txt	三季度产品研讨会议纪要
+会议纪要	03.docx	项目例会参会名单
+求职材料	2026春招_个人简历.pdf
+求职材料	售后工程师_面试通知.jpg
+求职材料	应届生_入职通知.pdf
+求职材料	秋季校园招聘简章.pdf
+求职材料	Resume-Product-Designer.pdf
+求职材料	Interview_Invitation.eml.pdf
+求职材料	007.pdf	实习经历与工作经历
+求职材料	008.png	计算机学院校园招聘安排
+合同协议	样本_房屋租赁合同.pdf
+合同协议	采购合同-定稿.docx
+合同协议	供应商_服务协议.pdf
+合同协议	劳动合同_续签版.jpg
+合同协议	ServiceAgreement.pdf
+合同协议	Signed_Contract_V3.pdf
+合同协议	011.docx	双边合作协议
+合同协议	9388.pdf	设备租赁协议及交付条款
+竞赛资料	校级竞赛报名表.xlsx
+竞赛资料	大赛报名-01.docx
+竞赛资料	2026-参赛指南.pdf
+竞赛资料	数学建模_赛题附件.pdf
+竞赛资料	ProgrammingCompetition.pdf
+竞赛资料	Autumn_Hackathon.png
+竞赛资料	013.jpg	程序设计比赛规则
+竞赛资料	014.txt	科技创新大赛通知
+行程出行	上海-成都_电子机票.pdf
+行程出行	晚班_火车票.jpg
+行程出行	杭州_酒店订单.png
+行程出行	春季出差行程.xlsx
+行程出行	Flight_Itinerary.pdf
+行程出行	train-ticket.pdf
+行程出行	015.png	国内航班电子登机牌
+行程出行	016.pdf	铁路客票及行程安排
+项目资料	北辰计划_产品需求文档.pdf
+项目资料	小桥_项目验收清单.md
+项目资料	应用_接口文档.pdf
+项目资料	产品_原型图.png
+项目资料	ReleaseRoadmap.pdf
+项目资料	Project_Requirements.docx
+项目资料	017.docx	图书管理系统需求规格说明
+项目资料	018.xlsx	流星项目进度与排期
+身份材料	教育部学历证书电子注册备案表.pdf
+身份材料	在读证明_样本.png
+身份材料	样本_录取通知书.jpg
+身份材料	中文成绩单.pdf
+身份材料	School_Transcript.pdf
+身份材料	SampleDiploma.png
+身份材料	019.pdf	普通高等学校学位证书
+身份材料	020.png	样本学生证首页
+阅读资料	机器视觉_文献综述.pdf
+阅读资料	读书笔记_十月.md
+阅读资料	经济学_期刊论文.pdf
+阅读资料	配套电子书.epub
+阅读资料	Study-Preprint.pdf
+阅读资料	Journal_Article.pdf
+阅读资料	021.pdf	机器学习中的数据质量研究论文
+阅读资料	022.epub	夏天的河流
+-	BetterGI.OnlineInst.r223.exe
+-	carryover(1).zip
+-	carryover(2).zip
+-	carryover.zip
+-	travel-itinerary.exe
+-	机票订单.7z
+-	Flight_Itinerary.iso
+-	电子发票查看器.msi
+-	酒店订单.rar
+-	采购合同模板.zip
+-	会议纪要.mp3
+-	招标项目说明.mp4
+-	my-passport.png
+-	carryover.pdf
+-	untrained_model.md
+-	TrainingMetrics.pdf
+-	university.pdf
+-	Ticket.md
+-	flight.jpg
+-	hotel.png
+-	Final_2026.pdf
+-	download(1).pdf
+-	Screenshot_20250118.png
+-	Document_2025.docx
+-	photo_07.jpeg
+-	月度简报.docx
+-	蓝色背景.png
+-	图表_2.png
+-	书桌上的纸张.jpg
+-	用户头像.png
+-	旅行摄影集.jpg
+-	页面_01.pdf
+!	出差行程.pdf	项目技术方案
+!	学校成绩单.png	酒店订单核对表
+!	电子机票.pdf	房屋租赁合同
+!	采购合同.docx	运营会议纪要
+!	学位证书.jpg	个人求职简历
+!	产品需求文档.pdf	高校参赛指南
+!	会议纪要_收据.pdf
+!	航班预订_发票.png
