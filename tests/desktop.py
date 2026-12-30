@@ -63,6 +63,7 @@ def run(case):
             if case!="installer_live":
                 assert source.is_file(),source
                 os.environ["SIFT_TEST_MODEL_ZIP"]=str(source.resolve())
+        if case=="autosort":os.environ["SIFT_TRACE_AUTO"]="1"
         proc,browser,p=open_test(root,pw.chromium)
         button=lambda name:p.get_by_role("button",name=name,exact=True)
         click=lambda name:button(name).first.click()
@@ -395,6 +396,126 @@ def exercise(p,root,click,button,case):
         for name in packages+other+trips:assert (source/name).read_bytes()==("isolated-"+name).encode()
         print("PASS misgroup: screened 20 files, picked exactly 10 travel documents, restored 10; other 10 unchanged",flush=True)
         return
+    if case=="autosort":
+        # #5 / 5A + 5B: old file before enable, direct copy, completed download,
+        # pause/resume, target directory replaced during grace, auto authorization off.
+        os.environ["SIFT_TRACE_AUTO"]="1"
+        user=root/"模拟用户"; source=user/"下载"
+        target=user/"文档"/"来自下载"/"new.pdf"
+        (source/"old.pdf").write_bytes(b"old-before-enable")
+        click("开始设置")
+        click("下一步")  # routes
+        switch=lambda name:p.get_by_role("switch",name=name)
+        if switch("文档按类型自动移动").get_attribute("aria-checked")!="true":
+            switch("文档按类型自动移动").click()
+        click("下一步")  # auto degree
+        p.get_by_label("下载后等待时间").select_option("10")
+        click("下一步")  # recognition
+        click("下一步")  # samples
+        click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        p.locator(".toast").wait_for(state="hidden",timeout=9000)
+        # Case 1: pre-existing files are reported separately and stay in place.
+        expect(p.locator(".receipt")).to_contain_text("还有 1 份旧文件",timeout=8000)
+        expect(p.locator(".receipt")).to_contain_text("确认后才会移动")
+        assert (source/"old.pdf").read_bytes()==b"old-before-enable"
+        capture(p,"70-old-files")
+        # The scope answer is available from the home footer and lists effective grants.
+        p.locator(".auto-scope-btn").click()
+        dialog=p.get_by_role("dialog")
+        expect(dialog).to_contain_text("哪些文件允许自动整理")
+        expect(dialog).to_contain_text("正在监听")
+        expect(dialog).to_contain_text("自动移动的类型")
+        expect(dialog).to_contain_text("下载完成后等待")
+        capture(p,"71-scope")
+        click("关闭对话框")
+        # Case 4: a direct copy never gets a download completion signal.
+        (source/"copy.pdf").write_bytes(b"copied-after-enable")
+        expect(p.locator(".receipt")).to_contain_text("未检测到下载完成",timeout=15000)
+        assert (source/"copy.pdf").read_bytes()==b"copied-after-enable"
+        expect(p.locator(".home-foot")).to_contain_text("还有 1 份旧文件")
+        capture(p,"72-copy-unverified")
+        # Case 3 + 6: segmented .crdownload renamed to .pdf, waits, moves exactly once.
+        tmp=source/"new.pdf.crdownload"
+        with open(tmp,"wb") as f:
+            f.write(b"chunk-1");f.flush();p.wait_for_timeout(700)
+            f.write(b"chunk-2");f.flush()
+        p.wait_for_timeout(500)
+        assert not target.exists() and tmp.exists()
+        tmp.rename(source/"new.pdf")
+        expect(p.locator(".receipt")).to_contain_text("还需等",timeout=6000)
+        assert not target.exists()
+        capture(p,"73-waiting")
+        expect(p.locator(".receipt")).to_contain_text("已移入",timeout=22000)
+        expect(p.locator(".receipt")).to_contain_text("new.pdf")
+        assert target.read_bytes()==b"chunk-1chunk-2"
+        assert not (source/"new.pdf").exists()
+        assert (source/"old.pdf").exists() and (source/"copy.pdf").exists()
+        expect(p.locator(".attention")).to_contain_text("1 待核对")
+        capture(p,"74-auto-done")
+        click("整理历史")
+        expect(p.locator(".file-line")).to_have_count(1)
+        expect(p.locator(".file-line")).to_contain_text("new.pdf")
+        capture(p,"75-history-one")
+        click("返回圆环")
+        # Case 6 action: undo from home restores the original name and position.
+        p.locator(".receipt .auto-action").filter(has_text="撤销").click()
+        expect(p.get_by_role("dialog")).to_contain_text("撤销 1 项")
+        click("确认撤销")
+        expect(p.locator(".toast")).to_contain_text("已恢复 1 项",timeout=12000)
+        assert (source/"new.pdf").is_file() and not target.exists()
+        p.wait_for_timeout(12000)
+        assert (source/"new.pdf").is_file() and not target.exists()
+        # Case 5: pause keeps pending files, shows the stop reason and a restore entry.
+        p.locator(".live-caption").click()
+        expect(p.locator(".receipt")).to_contain_text("已暂停",timeout=5000)
+        expect(p.locator(".receipt")).to_contain_text("恢复整理")
+        capture(p,"76-paused")
+        click("恢复整理")
+        expect(p.locator(".live-caption")).to_contain_text("自动整理中",timeout=8000)
+        assert (source/"old.pdf").exists() and (source/"copy.pdf").exists()
+        # 5B: replace the target directory while a completed download waits out grace.
+        wtmp=source/"wait.pdf.crdownload";wtmp.write_bytes(b"target-changed")
+        p.wait_for_timeout(600)
+        wtmp.rename(source/"wait.pdf")
+        expect(p.locator(".receipt")).to_contain_text("还需等",timeout=6000)
+        docs=user/"文档";old_docs=user/"文档-旧"
+        docs.rename(old_docs);docs.mkdir()
+        try:
+            expect(p.locator(".receipt")).to_contain_text("目录身份已改变",timeout=22000)
+            assert (source/"wait.pdf").exists()
+            capture(p,"77-target-replaced")
+        finally:
+            docs.rmdir();old_docs.rename(docs)
+        # 5B: turning off every automatic route leaves only suggestions.
+        click("设置");click("调整整理方式")
+        click("下一步")
+        for name in ("文档按类型自动移动","图片按类型自动移动","视频按类型自动移动","音乐按类型自动移动"):
+            if switch(name).get_attribute("aria-checked")=="true":switch(name).click()
+        click("下一步");click("下一步");click("下一步")
+        click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("应用新设置")
+        expect(p.locator(".receipt")).to_contain_text("当前只生成建议",timeout=15000)
+        expect(p.locator(".auto-scope-btn")).to_contain_text("当前只生成建议")
+        capture(p,"78-suggest-only")
+        (source/"off.pdf.crdownload").write_bytes(b"no-auto-grant")
+        p.wait_for_timeout(600)
+        (source/"off.pdf.crdownload").rename(source/"off.pdf")
+        expect(p.locator(".attention")).to_contain_text("3 待核对",timeout=18000)
+        expect(p.locator(".receipt")).to_contain_text("当前只生成建议")
+        assert (source/"off.pdf").exists()
+        for name in ("old.pdf","copy.pdf","new.pdf","wait.pdf","off.pdf"):
+            assert (source/name).is_file(),name
+        assert not list((user/"文档").rglob("off.pdf"))
+        p.locator(".attention").click()
+        off_row=p.locator(".file-line").filter(has_text="off.pdf")
+        expect(off_row).to_contain_text("文件类型未开启自动移动",timeout=12000)
+        capture(p,"79-no-grant-file")
+        print("PASS autosort",flush=True)
+        return
     if case=="onboarding":
         user=root/"模拟用户"
         source=user/"下载"
@@ -691,5 +812,5 @@ def exercise(p,root,click,button,case):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live"],default="full")
+    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","autosort","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live"],default="full")
     args=parser.parse_args();run(args.case)

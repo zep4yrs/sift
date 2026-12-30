@@ -381,6 +381,9 @@ pub struct Item {
     pub scope: String,
     pub automatic: bool,
     pub remaining: u32,
+    /// Kernel-classified reason why an automatic move did not happen.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub condition: String,
 }
 impl Item {
     pub fn block(&mut self, s: State, why: impl ToString) {

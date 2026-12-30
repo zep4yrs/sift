@@ -288,7 +288,7 @@ export type Task = <T>(
 ) => Promise<T | undefined>
 export interface AppProps {
   s: Snapshot
-  go: (page: Page) => void
+  go: (page: Page, filter?: string) => void
   task: Task
   notify: (message: string) => void
   refresh: () => Promise<void>

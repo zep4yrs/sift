@@ -42,6 +42,109 @@ pub struct Snapshot {
     pub revision: u64,
     pub waiting: usize,
     pub sample_ready: bool,
+    pub auto_sort: Option<AutoSort>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoAction {
+    pub id: String,
+    pub label: String,
+}
+fn action(id: &str, label: &str) -> AutoAction {
+    AutoAction {
+        id: id.into(),
+        label: label.into(),
+    }
+}
+fn trace_auto(msg: impl AsRef<str>) {
+    if std::env::var_os("SIFT_TRACE_AUTO").is_some() {
+        eprintln!("[sift-auto] {}", msg.as_ref());
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSource {
+    pub path: PathBuf,
+    pub name: String,
+    pub watching: bool,
+    pub available: bool,
+    pub reason: String,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoTopic {
+    pub anchor: String,
+    pub extensions: String,
+    pub root: PathBuf,
+    pub folder: String,
+    pub rename: bool,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoScope {
+    pub mode: Mode,
+    pub mode_name: String,
+    pub auto_allowed: bool,
+    pub summary: String,
+    pub sources: Vec<AutoSource>,
+    pub auto_kinds: Vec<Kind>,
+    pub suggest_kinds: Vec<Kind>,
+    pub topics: Vec<AutoTopic>,
+    pub grace_secs: u32,
+    pub conditions: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoFile {
+    pub id: String,
+    pub name: String,
+    pub from: PathBuf,
+    pub to: Option<PathBuf>,
+    pub kind: Kind,
+    pub stage: String,
+    pub condition: String,
+    pub reason: String,
+    pub remaining: u32,
+    pub actions: Vec<AutoAction>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoDone {
+    pub entry_id: String,
+    pub name: String,
+    pub destination: PathBuf,
+    pub destination_name: String,
+    pub place: String,
+    pub kind: Kind,
+    pub time: i64,
+    pub can_undo: bool,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoFocus {
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub remaining: u32,
+    pub item_id: Option<String>,
+    pub actions: Vec<AutoAction>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoHalt {
+    pub kind: String,
+    pub reason: String,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoSort {
+    pub caption: String,
+    pub scope: AutoScope,
+    pub halt: Option<AutoHalt>,
+    pub focus: AutoFocus,
+    pub items: Vec<AutoFile>,
+    pub last: Option<AutoDone>,
+    pub legacy_files: usize,
 }
 #[derive(Clone)]
 struct Incoming {
@@ -95,6 +198,9 @@ pub struct Engine {
     index: indexing::Indexing,
     preview_ids: Vec<String>,
     disk_keys: HashSet<String>,
+    halt: Option<AutoHalt>,
+    legacy: HashSet<String>,
+    legacy_files: usize,
 }
 impl Engine {
     pub fn open(db_path: &Path, lab: Option<PathBuf>) -> Result<Self> {
@@ -107,6 +213,28 @@ impl Engine {
             notices.push(Self::INTERRUPTED.into());
         }
         let paused = db.get::<bool>("paused")?.unwrap_or(false) || !notices.is_empty();
+        let conflict = db.has_conflicts()?;
+        let halt = if active.is_some() && paused {
+            let kind = if !notices.is_empty() {
+                if conflict {
+                    "interrupted"
+                } else {
+                    "log_error"
+                }
+            } else {
+                "paused"
+            };
+            Some(AutoHalt {
+                kind: kind.into(),
+                reason: notices
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| Self::manual_pause_reason().into()),
+            })
+        } else {
+            None
+        };
+        let legacy_saved = db.get::<HashSet<String>>("legacy")?;
         let places = places(lab.as_deref());
         let holds = db.holds()?;
         let review_only = db.get("review_only")?.unwrap_or_default();
@@ -145,22 +273,50 @@ impl Engine {
             preview_ids: Vec::new(),
             disk_keys: cache.keys().cloned().collect(),
             cache,
+            halt,
+            legacy: legacy_saved.clone().unwrap_or_default(),
+            legacy_files: 0,
         };
-        if app.active.is_some() {
+        if let Some(a) = app.active.clone() {
             app.rebaseline(true)?;
+            if legacy_saved.is_none() {
+                // Upgrade from a profile that predates explicit legacy tracking:
+                // everything currently at the source has not been auto-moved.
+                app.legacy = Self::current_legacy(&a);
+                let _ = app.db.set("legacy", &app.legacy);
+            }
+            app.legacy.retain(|k| app.baseline.contains_key(k));
+            app.legacy_files = app.legacy.len();
         }
         Ok(app)
     }
     pub fn state(&self) -> Result<Snapshot> {
+        let active = self.active.as_ref();
+        let entries = self
+            .db
+            .entries(active.is_some_and(|a| a.config.may_save_titles()))?;
         let mut inbox: Vec<Item> = self
             .inbox
             .values()
             .filter_map(|i| self.plans.get(i).map(|p| p.item.clone()))
             .collect();
-        for file in self.incoming.values() {
-            if file.stamp.directory {
-                continue;
-            }
+        let mut auto_items: Vec<AutoFile> = Vec::new();
+        let mut incoming_files: Vec<&Incoming> = self
+            .incoming
+            .values()
+            .filter(|f| !f.stamp.directory)
+            .collect();
+        incoming_files.sort_by(|a, b| a.path.cmp(&b.path));
+        for file in incoming_files {
+            let elapsed = ((now() - file.since).max(0) / 1000) as u32;
+            let remaining = self.active.as_ref().map_or(0, |a| {
+                if file.verified {
+                    a.config.grace_secs
+                } else {
+                    5
+                }
+                .saturating_sub(elapsed)
+            });
             let mut item = archive::empty_item(&file.path, &file.stamp);
             item.id = format!("wait-{}", file.stamp.object);
             item.scope = "新增".into();
@@ -174,18 +330,156 @@ impl Engine {
                     "等待写入完成"
                 },
             );
-            item.remaining = self.active.as_ref().map_or(0, |a| {
-                if file.verified {
-                    a.config.grace_secs
+            item.remaining = remaining;
+            let (stage, condition, reason) = if self.paused {
+                ("paused", "paused", "已暂停，恢复后重新检查".to_string())
+            } else if file.verified {
+                if remaining > 0 {
+                    (
+                        "waiting",
+                        "waiting_download",
+                        format!("还需等 {remaining} 秒"),
+                    )
                 } else {
-                    5
+                    (
+                        "checking",
+                        "checking",
+                        "等待期已到，正在复查文件、目标和权限".to_string(),
+                    )
                 }
-                .saturating_sub(((now() - file.since).max(0) / 1000) as u32)
+            } else {
+                ("writing", "downloading", "正在等文件写完".to_string())
+            };
+            auto_items.push(AutoFile {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                from: item.from.clone(),
+                to: None,
+                kind: item.kind,
+                stage: stage.into(),
+                condition: condition.into(),
+                reason,
+                remaining,
+                actions: if self.paused {
+                    vec![action("resume", "恢复整理"), action("progress", "查看进度")]
+                } else {
+                    vec![action("progress", "查看进度")]
+                },
             });
             inbox.push(item)
         }
         inbox.sort_by(|a, b| a.name.cmp(&b.name));
-        let active = self.active.as_ref();
+        let pending_new: Vec<Item> = inbox
+            .iter()
+            .filter(|i| !i.id.starts_with("wait-") && !i.directory && i.scope == "新增")
+            .cloned()
+            .collect();
+        for item in &pending_new {
+            let condition = if item.condition.is_empty() {
+                "needs_review"
+            } else {
+                item.condition.as_str()
+            };
+            let (stage, reason, actions) = if self.paused {
+                (
+                    "paused",
+                    "已暂停，恢复后重新检查".to_string(),
+                    vec![
+                        action("resume", "恢复整理"),
+                        action("open_pending", "查看待核对项"),
+                    ],
+                )
+            } else {
+                match condition {
+                    "download_unverified" => (
+                        "blocked",
+                        "未检测到下载完成，已保留原位".to_string(),
+                        vec![action("open_pending", "查看待核对项")],
+                    ),
+                    "missed" => (
+                        "blocked",
+                        if item.reason.is_empty() {
+                            "未检测到下载完成，已保留原位".to_string()
+                        } else {
+                            item.reason.clone()
+                        },
+                        vec![action("open_pending", "查看待核对项")],
+                    ),
+                    "type_not_authorized" => (
+                        "blocked",
+                        "文件类型未开启自动移动，已保留原位".to_string(),
+                        vec![
+                            action("adjust_scope", "调整授权"),
+                            action("open_pending", "查看待核对项"),
+                        ],
+                    ),
+                    "preview_only" => (
+                        "suggested",
+                        "逐批预览只生成建议，未移动文件".to_string(),
+                        vec![
+                            action("view_scope", "查看自动程度和适用范围"),
+                            action("open_pending", "查看待核对项"),
+                        ],
+                    ),
+                    "risky" => (
+                        "blocked",
+                        if item.reason.is_empty() {
+                            "可能是解压或配套文件，整批保留原位".to_string()
+                        } else {
+                            item.reason.clone()
+                        },
+                        vec![action("open_pending", "查看待核对项")],
+                    ),
+                    "conflict" => (
+                        "conflict",
+                        if item.reason.is_empty() {
+                            "目标或来源发生变化，需重新核对".to_string()
+                        } else {
+                            item.reason.clone()
+                        },
+                        vec![action("open_pending", "查看待核对项")],
+                    ),
+                    _ => (
+                        "blocked",
+                        if item.reason.is_empty() {
+                            "等待你核对".to_string()
+                        } else {
+                            item.reason.clone()
+                        },
+                        vec![action("open_pending", "查看待核对项")],
+                    ),
+                }
+            };
+            auto_items.push(AutoFile {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                from: item.from.clone(),
+                to: item.to.clone(),
+                kind: item.kind,
+                stage: stage.into(),
+                condition: condition.into(),
+                reason,
+                remaining: item.remaining,
+                actions,
+            });
+        }
+        auto_items.sort_by(|a, b| {
+            let rank = |i: &AutoFile| match i.stage.as_str() {
+                "writing" | "waiting" | "checking" | "paused" => 0,
+                "conflict" => 1,
+                _ => match i.condition.as_str() {
+                    "download_unverified"
+                    | "type_not_authorized"
+                    | "preview_only"
+                    | "risky"
+                    | "needs_review" => 2,
+                    "missed" => 3,
+                    _ => 2,
+                },
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
+        });
+        let auto_sort = active.map(|a| self.auto_sort(a, &entries, auto_items));
         Ok(Snapshot {
             indexing: self.index_progress(),
             config: active
@@ -200,9 +494,7 @@ impl Engine {
             paddle: cfg!(feature = "paddle"),
             semantic: crate::semantic::Semantic::available(),
             semantic_error: self.semantic.error.clone(),
-            entries: self
-                .db
-                .entries(active.is_some_and(|a| a.config.may_save_titles()))?,
+            entries,
             inbox,
             notices: self.notices.clone(),
             protected_dirs: self.protected_dirs,
@@ -214,7 +506,387 @@ impl Engine {
                 .lab
                 .as_ref()
                 .is_some_and(|d| !d.join("示例已投递").exists()),
+            auto_sort,
         })
+    }
+    fn manual_pause_reason() -> &'static str {
+        "自动整理已暂停，恢复后会重新检查来源和目标"
+    }
+    fn grace_text(secs: u32) -> String {
+        if secs >= 60 && secs % 60 == 0 {
+            format!("{} 分钟", secs / 60)
+        } else {
+            format!("{secs} 秒")
+        }
+    }
+    fn route_auto(c: &Config, kind: Kind) -> bool {
+        kind != Kind::Other
+            && c.routes
+                .iter()
+                .any(|r| r.kind == kind && r.enabled && r.auto)
+    }
+    fn auto_granted(c: &Config, kind: Kind, group: &str) -> bool {
+        if c.mode == Mode::Preview {
+            return false;
+        }
+        if Self::route_auto(c, kind) {
+            return true;
+        }
+        c.mode == Mode::Smart
+            && !group.is_empty()
+            && c.topics.iter().any(|t| t.enabled && t.anchor == group)
+    }
+    fn explain_auto(a: &Active, item: &mut Item) {
+        if item.condition.is_empty() && !item.automatic {
+            item.condition = if item.state == State::Conflict {
+                "conflict".into()
+            } else if a.config.mode == Mode::Preview {
+                "preview_only".into()
+            } else if !Self::auto_granted(&a.config, item.kind, &item.group) {
+                "type_not_authorized".into()
+            } else {
+                "needs_review".into()
+            };
+        }
+        if item.condition == "type_not_authorized" && !item.reason.contains("自动移动") {
+            item.reason = if item.reason.is_empty() {
+                "文件类型未开启自动移动".into()
+            } else {
+                format!("文件类型未开启自动移动 · {}", item.reason)
+            };
+        } else if item.condition == "preview_only" && !item.reason.contains("逐批预览") {
+            item.reason = if item.reason.is_empty() {
+                "逐批预览只生成建议".into()
+            } else {
+                format!("逐批预览只生成建议 · {}", item.reason)
+            };
+        }
+    }
+    fn current_legacy(a: &Active) -> HashSet<String> {
+        let mut keys = HashSet::new();
+        for s in &a.config.sources {
+            if let Ok(rows) = fs::read_dir(s) {
+                for p in rows.flatten().map(|e| e.path()) {
+                    let name = label(&p);
+                    if guard::is_temp(&name) {
+                        continue;
+                    }
+                    if let Ok(st) = guard::regular(&p) {
+                        if !st.directory {
+                            keys.insert(key(&p));
+                        }
+                    }
+                }
+            }
+        }
+        keys
+    }
+    fn place_label(&self, p: &Path) -> String {
+        let mut best: Option<&Place> = None;
+        for place in &self.places {
+            if !place.path.as_os_str().is_empty()
+                && child_of(p, &place.path)
+                && best.is_none_or(|b| place.path.as_os_str().len() > b.path.as_os_str().len())
+            {
+                best = Some(place);
+            }
+        }
+        if let Some(place) = best {
+            if let Ok(rel) = p.strip_prefix(&place.path) {
+                let parts: Vec<String> = rel
+                    .components()
+                    .filter_map(|c| c.as_os_str().to_str().map(str::to_string))
+                    .collect();
+                if parts.is_empty() {
+                    return place.name.clone();
+                }
+                return format!("{} / {}", place.name, parts.join(" / "));
+            }
+        }
+        p.to_string_lossy().replace(['\\', '/'], " / ")
+    }
+    fn source_states(&self, a: &Active) -> Vec<AutoSource> {
+        a.config
+            .sources
+            .iter()
+            .map(|s| {
+                let check = guard::verify_root(a, s);
+                let available = check.is_ok();
+                let (watching, reason) = if self.halt.is_some() || self.paused {
+                    (
+                        false,
+                        self.halt
+                            .as_ref()
+                            .map(|h| h.reason.clone())
+                            .unwrap_or_else(|| Self::manual_pause_reason().into()),
+                    )
+                } else if self.watch.is_none() {
+                    (false, "未在监听".to_string())
+                } else if let Err(e) = check {
+                    (false, e.to_string())
+                } else {
+                    (true, String::new())
+                };
+                AutoSource {
+                    path: s.clone(),
+                    name: label(s),
+                    watching,
+                    available,
+                    reason,
+                }
+            })
+            .collect()
+    }
+    fn auto_scope(&self, a: &Active, sources: Vec<AutoSource>) -> AutoScope {
+        let c = &a.config;
+        let mode_name = match c.mode {
+            Mode::Smart => "尽量自动",
+            Mode::Rules => "规则自动",
+            Mode::Preview => "逐批预览",
+        };
+        let auto_kinds: Vec<Kind> = if c.mode == Mode::Preview {
+            Vec::new()
+        } else {
+            Kind::ALL
+                .into_iter()
+                .filter(|k| Self::route_auto(c, *k))
+                .collect()
+        };
+        let suggest_kinds: Vec<Kind> = Kind::ALL
+            .into_iter()
+            .filter(|k| {
+                !auto_kinds.contains(k) && c.routes.iter().any(|r| r.kind == *k && r.enabled)
+            })
+            .collect();
+        let topics: Vec<AutoTopic> = if c.mode == Mode::Smart {
+            c.topics
+                .iter()
+                .filter(|t| t.enabled)
+                .map(|t| AutoTopic {
+                    anchor: t.anchor.clone(),
+                    extensions: t.extensions.clone(),
+                    root: t.root.clone(),
+                    folder: t.folder.clone(),
+                    rename: t.rename,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let auto_allowed = !auto_kinds.is_empty() || !topics.is_empty();
+        let grace = Self::grace_text(c.grace_secs);
+        let summary = if auto_allowed {
+            let mut parts = vec![mode_name.to_string()];
+            if !auto_kinds.is_empty() {
+                parts.push(format!(
+                    "自动移动：{}",
+                    auto_kinds
+                        .iter()
+                        .map(|k| k.title())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ));
+            }
+            if !topics.is_empty() {
+                parts.push(format!("{} 条归组样例", topics.len()));
+            }
+            parts.push(format!("等待 {grace}"));
+            parts.join(" · ")
+        } else if c.mode == Mode::Preview {
+            "逐批预览 · 当前只生成建议".to_string()
+        } else {
+            "当前只生成建议 · 没有开启自动移动的类型或样例".to_string()
+        };
+        let conditions = vec![
+            "只处理启用后新到、观察到下载完成（临时文件改名为正式文件）的文件；直接复制和启用前已有的文件不会自动移动".into(),
+            format!("下载完成后等待 {grace}，到期后重新检查文件、目标和权限"),
+            "移动前再次核对来源与目标，同名不覆盖，跨盘只预览".into(),
+            "文件夹、工程、压缩包与安装包及其配套文件保持原位".into(),
+            "未授权的类型或未确认的内容只生成建议，等你核对".into(),
+        ];
+        AutoScope {
+            mode: c.mode,
+            mode_name: mode_name.into(),
+            auto_allowed,
+            summary,
+            sources,
+            auto_kinds,
+            suggest_kinds,
+            topics,
+            grace_secs: c.grace_secs,
+            conditions,
+        }
+    }
+    fn auto_sort(&self, a: &Active, entries: &[Entry], items: Vec<AutoFile>) -> AutoSort {
+        let scope = self.auto_scope(a, self.source_states(a));
+        let halt = self.halt.clone();
+        let caption = if let Some(h) = &halt {
+            match h.kind.as_str() {
+                "watch_lost" => "监听中断",
+                "source_unavailable" => "来源不可用",
+                "interrupted" => "待复核",
+                _ => "已暂停",
+            }
+        } else if a.config.mode == Mode::Preview {
+            "仅预览"
+        } else if !self.incoming.is_empty() {
+            "正在观察"
+        } else {
+            "自动整理中"
+        };
+        let last = entries
+            .iter()
+            .find(|e| e.automatic && e.status == "moved")
+            .map(|e| AutoDone {
+                entry_id: e.id.clone(),
+                name: label(&e.source),
+                destination: e.destination.clone(),
+                destination_name: label(&e.destination),
+                place: self.place_label(e.destination.parent().unwrap_or(&e.destination)),
+                kind: e.kind,
+                time: e.time,
+                can_undo: e.status == "moved",
+            });
+        let active_wait = items
+            .iter()
+            .find(|i| matches!(i.stage.as_str(), "writing" | "waiting" | "checking"));
+        let conflict_item = items.iter().find(|i| i.stage == "conflict");
+        let blocked = conflict_item.or_else(|| {
+            items
+                .iter()
+                .find(|i| !matches!(i.stage.as_str(), "writing" | "waiting" | "checking"))
+        });
+        let pending_count = items
+            .iter()
+            .filter(|i| !matches!(i.stage.as_str(), "writing" | "waiting" | "checking"))
+            .count();
+        let focus = if let Some(h) = &halt {
+            let title = match h.kind.as_str() {
+                "watch_lost" => "监听中断，已暂停自动整理",
+                "source_unavailable" => "来源不可用，已暂停自动整理",
+                "interrupted" => "有中断的操作仍需复核",
+                _ => "自动整理已暂停",
+            };
+            let mut actions = Vec::new();
+            if h.kind == "interrupted" {
+                actions.push(action("conflicts", "核对记录"));
+            } else if h.kind == "paused" {
+                actions.push(action("resume", "恢复整理"));
+            } else {
+                actions.push(action("check_sources", "检查来源"));
+                actions.push(action("resume", "恢复整理"));
+            }
+            if pending_count > 0 {
+                actions.push(action("open_pending", "查看待核对项"));
+            }
+            AutoFocus {
+                kind: "stopped".into(),
+                title: title.into(),
+                detail: h.reason.clone(),
+                remaining: 0,
+                item_id: None,
+                actions,
+            }
+        } else if let Some(w) = active_wait {
+            let detail = match w.stage.as_str() {
+                "writing" => "不会把短暂稳定当成下载完成",
+                _ => "到期后重新检查文件、目标和权限",
+            };
+            AutoFocus {
+                kind: w.stage.clone(),
+                title: w.reason.clone(),
+                detail: detail.into(),
+                remaining: w.remaining,
+                item_id: Some(w.id.clone()),
+                actions: w.actions.clone(),
+            }
+        } else if !scope.auto_allowed {
+            let detail = if a.config.mode == Mode::Preview {
+                "当前为逐批预览，每一批都要由你确认后才会移动"
+            } else {
+                "没有开启自动移动的类型，也没有生效的归组样例"
+            };
+            AutoFocus {
+                kind: "scope".into(),
+                title: "当前只生成建议".into(),
+                detail: detail.into(),
+                remaining: 0,
+                item_id: None,
+                actions: vec![action("view_scope", "查看自动程度和适用范围")],
+            }
+        } else if let Some(c) = conflict_item {
+            AutoFocus {
+                kind: "conflict".into(),
+                title: c.reason.clone(),
+                detail: String::new(),
+                remaining: 0,
+                item_id: Some(c.id.clone()),
+                actions: c.actions.clone(),
+            }
+        } else if let Some(done) = &last {
+            AutoFocus {
+                kind: "done".into(),
+                title: format!("已移入「{}」", done.place),
+                detail: done.destination_name.clone(),
+                remaining: 0,
+                item_id: None,
+                actions: vec![action("locate", "定位"), action("undo", "撤销")],
+            }
+        } else if let Some(b) = blocked {
+            AutoFocus {
+                kind: if b.stage == "conflict" {
+                    "conflict".into()
+                } else {
+                    "blocked".into()
+                },
+                title: b.reason.clone(),
+                detail: String::new(),
+                remaining: b.remaining,
+                item_id: Some(b.id.clone()),
+                actions: b.actions.clone(),
+            }
+        } else if self.legacy_files > 0 {
+            AutoFocus {
+                kind: "legacy".into(),
+                title: format!("还有 {} 份旧文件，确认后才会移动", self.legacy_files),
+                detail: "旧文件不会自动搬走，请在存量预览中核对".into(),
+                remaining: 0,
+                item_id: None,
+                actions: vec![action("preview_old", "打开存量预览")],
+            }
+        } else {
+            AutoFocus {
+                kind: "idle".into(),
+                title: "已准备好接收新文件".into(),
+                detail: scope.summary.clone(),
+                remaining: 0,
+                item_id: None,
+                actions: vec![action("view_scope", "查看自动程度和适用范围")],
+            }
+        };
+        AutoSort {
+            caption: caption.into(),
+            scope,
+            halt,
+            focus,
+            items,
+            last,
+            legacy_files: self.legacy_files,
+        }
+    }
+    pub fn halt_auto(&mut self, kind: &str, reason: String) -> Result<()> {
+        self.notice(reason.clone());
+        self.halt = Some(AutoHalt {
+            kind: kind.into(),
+            reason,
+        });
+        self.pause(true)
+    }
+    #[cfg(test)]
+    pub fn inject_event(&mut self, event: Event) {
+        if let Some(watch) = self.watch.as_mut() {
+            watch.inject(event);
+        }
     }
     pub fn notice(&mut self, n: String) {
         if self.notices.last() != Some(&n) {
@@ -260,11 +932,19 @@ impl Engine {
             let _ = self.index_control("pause", "");
         }
         let _ = self.db.set("paused", &true);
-        self.notice(if self.db.has_conflicts().unwrap_or(true) {
-            Self::INTERRUPTED.into()
+        let (kind, reason) = if self.db.has_conflicts().unwrap_or(true) {
+            ("interrupted", Self::INTERRUPTED.to_string())
         } else {
-            "操作日志写入失败，已暂停。请检查磁盘空间和写入权限".into()
+            (
+                "log_error",
+                "操作日志写入失败，已暂停。请检查磁盘空间和写入权限".to_string(),
+            )
+        };
+        self.halt = Some(AutoHalt {
+            kind: kind.into(),
+            reason: reason.clone(),
         });
+        self.notice(reason);
     }
     fn check_log(&self) -> Result<()> {
         ensure!(
@@ -284,6 +964,16 @@ impl Engine {
         self.db.set("paused", &paused)?;
         if paused && self.index_progress().phase == "running" {
             self.index_control("pause", "")?;
+        }
+        if paused {
+            if self.halt.is_none() {
+                self.halt = Some(AutoHalt {
+                    kind: "paused".into(),
+                    reason: Self::manual_pause_reason().into(),
+                });
+            }
+        } else {
+            self.halt = None;
         }
         self.paused = paused;
         self.stop.store(paused, Ordering::SeqCst);
@@ -389,6 +1079,19 @@ impl Engine {
         self.baseline = baseline;
         self.protected_dirs = folders;
         self.old_files = old;
+        self.legacy = Self::current_legacy(&a);
+        self.legacy_files = self.legacy.len();
+        let _ = self.db.set("legacy", &self.legacy);
+        if paused {
+            if self.halt.is_none() {
+                self.halt = Some(AutoHalt {
+                    kind: "paused".into(),
+                    reason: Self::manual_pause_reason().into(),
+                });
+            }
+        } else {
+            self.halt = None;
+        }
         self.notices.clear();
         self.watch = if paused { None } else { Some(Watch::start(&a)) };
         self.revision += 1;
@@ -456,6 +1159,8 @@ impl Engine {
                 self.baseline = baseline;
                 self.protected_dirs = folders;
                 self.old_files = old;
+                self.legacy.retain(|k| self.baseline.contains_key(k));
+                self.legacy_files = self.legacy.len();
                 if restore {
                     let former = self.db.get::<HashMap<String, String>>("baseline")?;
                     let pending = self
@@ -491,7 +1196,12 @@ impl Engine {
                 self.save_inbox()?;
             }
             Err(e) => {
-                self.notice(format!("目录授权需复核 · {e}"));
+                let reason = format!("目录授权需复核 · {e}");
+                self.halt = Some(AutoHalt {
+                    kind: "source_unavailable".into(),
+                    reason: reason.clone(),
+                });
+                self.notice(reason);
                 self.paused = true;
                 self.stop.store(true, Ordering::SeqCst);
                 self.db.set("paused", &true)?;
@@ -548,18 +1258,23 @@ impl Engine {
         let mut item = archive::empty_item(path, &s);
         let n = &item.name;
         if s.directory {
-            item.block(State::Protected, "文件夹默认保留原位，不读取内部文件")
+            item.block(State::Protected, "文件夹默认保留原位，不读取内部文件");
+            item.condition = "protected".into();
         } else if a.config.blocked(path) || guard::dangerous_file(path) {
-            item.block(State::Protected, "工程、系统或配套资源受保护")
+            item.block(State::Protected, "工程、系统或配套资源受保护");
+            item.condition = "protected".into();
         } else if guard::has_companion(path) {
             item.block(
                 State::Protected,
                 "找到同名字幕、歌词、照片附件或分卷，整套保留原位",
-            )
+            );
+            item.condition = "protected".into();
         } else if guard::is_temp(n) || s.size == 0 {
-            item.block(State::Waiting, "临时文件或空占位项，稍后再看")
+            item.block(State::Waiting, "临时文件或空占位项，稍后再看");
+            item.condition = "waiting_temp".into();
         } else if n.starts_with('.') || guard::valid_part(n).is_err() {
-            item.block(State::Protected, "保留原始名称和位置")
+            item.block(State::Protected, "保留原始名称和位置");
+            item.condition = "protected".into();
         }
         let blocked = matches!(item.state, State::Protected | State::Waiting);
         let mut plan = Plan::new(item, s.clone(), parents.to_vec(), a);
@@ -606,10 +1321,12 @@ impl Engine {
                 }
             }
             plan.item.block(State::Conflict, e.to_string());
+            plan.item.condition = "conflict".into();
         }
         if plan.item.insight.uncertain && plan.item.state != State::Conflict {
             plan.item
                 .block(State::Review, "标题未通过双重核对，确认后才能整理");
+            plan.item.condition = "needs_review".into();
         }
         if isolated {
             plan.item.insight.conflict = true;
@@ -619,11 +1336,13 @@ impl Engine {
             if plan.item.state != State::Conflict {
                 plan.item
                     .block(State::Review, "疑似解压或配套文件，已保留原位。请逐份核对");
+                plan.item.condition = "risky".into();
             }
         }
         if self.is_held(&s) && plan.item.state != State::Conflict {
             plan.item
                 .block(State::Held, "你选择过保留或已移回，自动整理会跳过此项");
+            plan.item.condition = "held".into();
         }
         plan
     }
@@ -884,6 +1603,16 @@ impl Engine {
             todo.iter().map(|(p, s)| (p.as_path(), *s)),
             limit.min(64),
         )?;
+        let previous: HashMap<String, (String, String)> = self
+            .plans
+            .values()
+            .map(|p| {
+                (
+                    key(&p.item.from),
+                    (p.item.condition.clone(), p.item.reason.clone()),
+                )
+            })
+            .collect();
         let mut paths = Paths::default();
         let mut revised: Vec<Plan> = Vec::new();
         let mut targets = HashMap::<String, usize>::new();
@@ -913,6 +1642,22 @@ impl Engine {
                     v.item.block(State::Conflict, "多份文件建议使用同一个名字");
                 }
             }
+            // Refreshing the inbox must not erase why a file was kept in place
+            // (missing download completion, a pause, or an extraction warning).
+            if v.item.state != State::Conflict && v.item.condition.is_empty() {
+                if let Some((condition, reason)) = previous.get(&k) {
+                    if matches!(
+                        condition.as_str(),
+                        "download_unverified" | "missed" | "risky" | "paused"
+                    ) {
+                        v.item.condition = condition.clone();
+                        if !reason.is_empty() {
+                            v.item.reason = reason.clone();
+                        }
+                    }
+                }
+            }
+            Self::explain_auto(&a, &mut v.item);
             revised.push(v);
         }
         for (_, id) in self.inbox.drain() {
@@ -1031,7 +1776,11 @@ impl Engine {
         if p.item.directory {
             self.protected_dirs = self.protected_dirs.saturating_sub(1)
         } else {
-            self.old_files = self.old_files.saturating_sub(1)
+            self.old_files = self.old_files.saturating_sub(1);
+            if self.legacy.remove(&path) {
+                self.legacy_files = self.legacy_files.saturating_sub(1);
+                let _ = self.db.set("legacy", &self.legacy);
+            }
         }
         self.revision += 1;
     }
@@ -1216,6 +1965,13 @@ impl Engine {
         );
         plan.item.scope = "新增".into();
         plan.item.automatic = false;
+        if plan.item.condition.is_empty() {
+            plan.item.condition = if plan.item.state == State::Conflict {
+                "conflict".into()
+            } else {
+                "missed".into()
+            };
+        }
         if !matches!(plan.item.state, State::Conflict | State::Protected) {
             plan.item.reason = format!("{} · {}", why, plan.item.reason);
         }
@@ -1293,6 +2049,11 @@ impl Engine {
             return Ok(());
         }
         self.old_files += 1;
+        trace_auto(format!(
+            "observe {} verified={verified} risky={risky} object={}",
+            label(p),
+            s.object
+        ));
         self.incoming.insert(
             k,
             Incoming {
@@ -1329,6 +2090,9 @@ impl Engine {
         self.cancel.store(false, Ordering::Release);
         let events = self.watch.as_mut().map(Watch::events).unwrap_or_default();
         let changed = !events.is_empty();
+        if changed {
+            trace_auto(format!("watch events: {events:?}"));
+        }
         let previous_risks = self.review_only.len();
         if changed {
             for root in &a.config.sources {
@@ -1344,10 +2108,20 @@ impl Engine {
                         && prev.parent() == p.parent()
                         && !guard::is_temp(&label(&p))
                         && !self.preexisting_temp.contains(&key(&prev));
+                    trace_auto(format!(
+                        "download completion pair {} -> {} trusted={trusted}",
+                        label(&prev),
+                        label(&p)
+                    ));
                     self.gone(&prev);
                     self.observe(&a, &p, trusted, at)?;
                 }
                 Event::Lost(why) => {
+                    trace_auto(format!("watch lost: {why}"));
+                    self.halt = Some(AutoHalt {
+                        kind: "watch_lost".into(),
+                        reason: why.clone(),
+                    });
                     self.notice(why);
                     self.pause(true)?;
                     return Ok(true);
@@ -1459,6 +2233,14 @@ impl Engine {
             let Some(v) = self.incoming.get(&k).cloned() else {
                 continue;
             };
+            trace_auto(format!(
+                "ready {} verified={} risky={} stable={} waited_ms={}",
+                label(&v.path),
+                v.verified,
+                v.risky,
+                v.stable,
+                at - v.since
+            ));
             let dir = v.path.parent().context("来源不可用")?;
             if !parent_cache.contains_key(dir) {
                 guard::verify_root(&a, dir)?;
@@ -1488,12 +2270,17 @@ impl Engine {
                 let why = if v.risky {
                     "可能是解压或配套文件，整批保留原位"
                 } else {
-                    "未观察到完整的下载收尾过程，等待确认"
+                    "未检测到下载完成，已保留原位待核对"
                 };
                 if v.risky {
                     plan.item.insight.conflict = true;
                 }
                 if plan.item.state != State::Conflict {
+                    plan.item.condition = if v.risky {
+                        "risky".into()
+                    } else {
+                        "download_unverified".into()
+                    };
                     let reason = if v.risky || plan.item.insight.uncertain {
                         why.to_string()
                     } else {
@@ -1504,22 +2291,29 @@ impl Engine {
             }
             if plan.item.automatic && guard::stable_read(&v.path, &v.stamp).is_err() {
                 plan.item
-                    .block(State::Review, "文件当前正在使用，已保留原位")
+                    .block(State::Review, "文件当前正在使用，已保留原位");
+                plan.item.condition = "needs_review".into();
             }
             if self.stop.load(Ordering::Acquire) {
-                plan.item.block(State::Review, "自动整理已暂停")
+                plan.item.block(State::Review, "自动整理已暂停");
+                plan.item.condition = "paused".into();
             }
             if plan.item.automatic && self.watch.as_mut().is_some_and(|w| w.risky_changes(dir)) {
                 plan.item
                     .block(State::Review, "识别期间来源又出现变化，暂存原位核对");
+                plan.item.condition = "needs_review".into();
             }
             // An event during OCR may be a late project marker, so defer this write when
             // the root acquired development markers, even if the file itself did not change.
             if plan.item.automatic && guard::has_project_ancestor(dir) {
                 plan.item
                     .block(State::Review, "周围出现工程文件，整批保留原位");
+                plan.item.condition = "protected".into();
             }
             if plan.item.automatic {
+                // Re-check the source root and file identity at the end of the wait,
+                // before the archive layer independently verifies target and permissions.
+                guard::verify_root(&a, dir)?;
                 match archive::apply(
                     &self.db,
                     &plan,
@@ -1528,7 +2322,13 @@ impl Engine {
                     true,
                     &mut guard::BatchChecks::default(),
                 ) {
-                    Ok(_) => {
+                    Ok(entry) => {
+                        trace_auto(format!(
+                            "auto moved {} -> {} entry={}",
+                            label(&plan.item.from),
+                            label(&entry.destination),
+                            entry.id
+                        ));
                         self.mark_applied(&plan);
                         continue;
                     }
@@ -1536,9 +2336,22 @@ impl Engine {
                         self.pause_after_interruption();
                         break;
                     }
-                    Err(e) => plan.item.block(State::Conflict, e.to_string()),
+                    Err(e) => {
+                        trace_auto(format!("auto blocked {}: {e}", label(&plan.item.from)));
+                        plan.item.block(State::Conflict, e.to_string());
+                        plan.item.condition = "conflict".into();
+                    }
                 }
             }
+            Self::explain_auto(&a, &mut plan.item);
+            trace_auto(format!(
+                "enqueue {} state={:?} automatic={} condition={} reason={}",
+                plan.item.name,
+                plan.item.state,
+                plan.item.automatic,
+                plan.item.condition,
+                plan.item.reason
+            ));
             self.enqueue(plan);
         }
         if self.revision != start {

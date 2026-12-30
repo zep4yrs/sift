@@ -43,6 +43,79 @@ export interface Place {
   path: string
   available: boolean
 }
+export interface AutoAction {
+  id: string
+  label: string
+}
+export interface AutoSource {
+  path: string
+  name: string
+  watching: boolean
+  available: boolean
+  reason: string
+}
+export interface AutoTopic {
+  anchor: string
+  extensions: string
+  root: string
+  folder: string
+  rename: boolean
+}
+export interface AutoScope {
+  mode: Mode
+  modeName: string
+  autoAllowed: boolean
+  summary: string
+  sources: AutoSource[]
+  autoKinds: Kind[]
+  suggestKinds: Kind[]
+  topics: AutoTopic[]
+  graceSecs: number
+  conditions: string[]
+}
+export interface AutoFile {
+  id: string
+  name: string
+  from: string
+  to: string | null
+  kind: Kind
+  stage: string
+  condition: string
+  reason: string
+  remaining: number
+  actions: AutoAction[]
+}
+export interface AutoDone {
+  entryId: string
+  name: string
+  destination: string
+  destinationName: string
+  place: string
+  kind: Kind
+  time: number
+  canUndo: boolean
+}
+export interface AutoFocus {
+  kind: string
+  title: string
+  detail: string
+  remaining: number
+  itemId: string | null
+  actions: AutoAction[]
+}
+export interface AutoHalt {
+  kind: string
+  reason: string
+}
+export interface AutoSort {
+  caption: string
+  scope: AutoScope
+  halt: AutoHalt | null
+  focus: AutoFocus
+  items: AutoFile[]
+  last: AutoDone | null
+  legacyFiles: number
+}
 export interface Item {
   existing: boolean
   id: string
@@ -51,6 +124,7 @@ export interface Item {
   to: string | null
   kind: Kind
   reason: string
+  condition?: string
   insight: {
     title: string
     tone?: string
@@ -141,6 +215,7 @@ export interface Snapshot {
   waiting: number
   sampleReady: boolean
   autoStart: boolean
+  autoSort: AutoSort | null
 }
 export const native = isTauri()
 export const frame = native ? getCurrentWindow() : null

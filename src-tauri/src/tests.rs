@@ -2566,6 +2566,426 @@ fn failed_final_journal_write_stops_the_batch_and_reconciles_after_restart() {
     }
 }
 
+fn doc_auto(app: &mut Engine, modify: impl FnOnce(&mut Config)) {
+    start(app, |c| {
+        for r in &mut c.routes {
+            if r.kind == Kind::Document {
+                r.auto = true;
+            }
+        }
+        modify(c);
+    });
+}
+
+fn write_chunks(path: &Path, chunks: &[&[u8]]) {
+    use std::io::Write;
+    let mut f = fs::File::create(path).unwrap();
+    for chunk in chunks {
+        f.write_all(chunk).unwrap();
+        f.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(180));
+    }
+}
+
+fn action_ids(actions: &[crate::engine::AutoAction]) -> Vec<&str> {
+    actions.iter().map(|a| a.id.as_str()).collect()
+}
+
+#[test]
+fn issue5_three_sources_home_status_and_undo() {
+    use std::io::Write;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let old = d.join("下载\\old.pdf");
+    let copy = d.join("下载\\copy.pdf");
+    let temp = d.join("下载\\new.pdf.crdownload");
+    let new = d.join("下载\\new.pdf");
+    let moved = d.join("文档\\来自下载\\new.pdf");
+    fs::write(&old, b"old-before-enable").unwrap();
+    doc_auto(&mut app, |_| {});
+    // Draft settings must never change the effective auto scope.
+    let mut draft = app.active.as_ref().unwrap().config.clone();
+    draft.mode = Mode::Preview;
+    for r in &mut draft.routes {
+        r.auto = false;
+    }
+    app.save_draft(Draft {
+        config: draft,
+        step: 2,
+    })
+    .unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert!(auto.scope.auto_allowed, "{auto:?}");
+    assert_eq!(auto.scope.mode, Mode::Smart);
+    assert!(auto.scope.auto_kinds.contains(&Kind::Document));
+    assert_eq!(auto.scope.grace_secs, 10);
+    assert!(auto.scope.summary.contains("自动移动：文档"));
+    assert!(auto.scope.conditions.iter().any(|c| c.contains("直接复制")));
+    assert_eq!(auto.scope.sources.len(), 1);
+    assert!(auto.scope.sources[0].watching && auto.scope.sources[0].available);
+    assert_eq!(auto.legacy_files, 1);
+    assert_eq!(auto.focus.kind, "legacy");
+    assert!(auto.focus.title.contains("还有 1 份旧文件"));
+    assert_eq!(action_ids(&auto.focus.actions), vec!["preview_old"]);
+    assert_eq!(auto.caption, "自动整理中");
+    assert_eq!(fs::read(&old).unwrap(), b"old-before-enable");
+    app.discard_draft().unwrap();
+
+    // Direct copy after activation: no download completion signal, never auto-moved.
+    fs::write(&copy, b"copied-after-enable").unwrap();
+    let t0 = now();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    app.tick(t0).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.focus.kind, "writing");
+    assert_eq!(auto.focus.title, "正在等文件写完");
+    assert!(auto
+        .items
+        .iter()
+        .any(|i| i.name == "copy.pdf" && i.stage == "writing"));
+    let copy_wait = s
+        .inbox
+        .iter()
+        .find(|i| i.name == "copy.pdf")
+        .unwrap()
+        .clone();
+    assert_eq!(copy_wait.state, State::Waiting);
+    app.tick(t0 + 6_000).unwrap();
+    let s = app.state().unwrap();
+    let copy_item = s.inbox.iter().find(|i| i.name == "copy.pdf").unwrap();
+    assert_eq!(copy_item.state, State::Review);
+    assert!(!copy_item.automatic);
+    assert!(copy_item.reason.contains("未检测到下载完成"));
+    assert_eq!(copy_item.condition, "download_unverified");
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.focus.kind, "blocked");
+    assert!(auto.focus.title.contains("未检测到下载完成"));
+    assert_eq!(action_ids(&auto.focus.actions), vec!["open_pending"]);
+    assert_eq!(auto.legacy_files, 1);
+    assert!(copy.exists() && old.exists() && s.entries.is_empty());
+    // Refreshing the pending list keeps the missing-completion explanation.
+    app.refresh_inbox(0).unwrap();
+    let s = app.state().unwrap();
+    let copy_item = s.inbox.iter().find(|i| i.name == "copy.pdf").unwrap();
+    assert_eq!(copy_item.condition, "download_unverified");
+    assert!(copy_item.reason.contains("未检测到下载完成"));
+    assert_eq!(s.auto_sort.as_ref().unwrap().focus.kind, "blocked");
+    assert!(s
+        .auto_sort
+        .as_ref()
+        .unwrap()
+        .focus
+        .title
+        .contains("未检测到下载完成"));
+
+    // Segmented download: temp writes are ignored until the completion rename.
+    write_chunks(&temp, &[b"chunk-1", b"chunk-2"]);
+    let tw = now();
+    app.tick(tw).unwrap();
+    assert_eq!(app.state().unwrap().waiting, 0);
+    assert!(temp.exists() && !new.exists() && !moved.exists());
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    app.tick(tw + 1_000).unwrap();
+    assert_eq!(app.state().unwrap().waiting, 0);
+    assert!(!moved.exists());
+    fs::rename(&temp, &new).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let t = now();
+    app.tick(t).unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.waiting, 1);
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.focus.kind, "waiting");
+    assert!(auto.focus.title.contains("还需等"));
+    assert!(auto.focus.title.contains("秒"));
+    assert!(auto.focus.remaining >= 8 && auto.focus.remaining <= 10);
+    assert_eq!(action_ids(&auto.focus.actions), vec!["progress"]);
+    assert_eq!(auto.scope.sources[0].name, "下载");
+    assert!(new.exists() && !moved.exists() && s.entries.is_empty());
+    // Wait-period end: file changed again, so the wait restarts instead of moving.
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&new).unwrap();
+        f.write_all(b"-late").unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    app.tick(t + 9_000).unwrap();
+    assert!(new.exists() && !moved.exists());
+    assert_eq!(app.state().unwrap().waiting, 1);
+    app.tick(t + 12_000).unwrap();
+    assert!(
+        new.exists() && !moved.exists(),
+        "timer must restart after a change"
+    );
+    app.tick(t + 22_000).unwrap();
+    let s = app.state().unwrap();
+    assert!(!new.exists() && moved.exists());
+    assert_eq!(s.entries.len(), 1, "{:?}", s.entries);
+    let entry = &s.entries[0];
+    assert!(entry.automatic && entry.status == "moved");
+    assert_eq!(entry.source, new);
+    assert_eq!(entry.destination, moved);
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.focus.kind, "done");
+    assert_eq!(auto.focus.title, "已移入「文档 / 来自下载」");
+    assert_eq!(action_ids(&auto.focus.actions), vec!["locate", "undo"]);
+    let last = auto.last.as_ref().unwrap();
+    assert_eq!(last.entry_id, entry.id);
+    assert_eq!(last.destination_name, "new.pdf");
+    assert_eq!(last.place, "文档 / 来自下载");
+    assert!(last.can_undo);
+    assert!(auto
+        .items
+        .iter()
+        .any(|i| i.name == "copy.pdf" && i.reason.contains("未检测到下载完成")));
+    assert!(old.exists() && copy.exists());
+    assert_eq!(auto.legacy_files, 1);
+    // No duplicate moves on later ticks.
+    app.tick(t + 60_000).unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.entries.len(), 1);
+    assert!(copy.exists() && old.exists());
+    assert_eq!(s.entries[0].destination, moved);
+    // Undo restores the original name and place; history keeps the same record.
+    let report = app.undo(std::slice::from_ref(&entry.id)).unwrap();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    assert!(new.exists() && !moved.exists());
+    let s = app.state().unwrap();
+    assert_eq!(s.entries.len(), 1);
+    assert_eq!(s.entries[0].status, "undone");
+    assert!(s.auto_sort.as_ref().unwrap().last.is_none());
+    app.tick(t + 80_000).unwrap();
+    assert!(new.exists() && !moved.exists());
+    assert!(old.exists() && copy.exists());
+}
+
+#[test]
+fn issue5_pause_lost_scope_preview_and_target_replacement() {
+    use crate::watcher::Event;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    doc_auto(&mut app, |_| {});
+    // Pending file plus pause: stop reason + restore action, pending stays in place.
+    let copy = d.join("下载\\copy.pdf");
+    fs::write(&copy, b"copy").unwrap();
+    let t0 = now();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    app.tick(t0).unwrap();
+    app.tick(t0 + 6_000).unwrap();
+    assert!(app
+        .state()
+        .unwrap()
+        .inbox
+        .iter()
+        .any(|i| i.name == "copy.pdf" && i.condition == "download_unverified"));
+    app.pause(true).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.caption, "已暂停");
+    assert_eq!(auto.focus.kind, "stopped");
+    assert!(auto.focus.title.contains("已暂停"));
+    assert_eq!(auto.halt.as_ref().unwrap().kind, "paused");
+    assert!(action_ids(&auto.focus.actions).contains(&"resume"));
+    assert!(auto.scope.sources.iter().all(|s| !s.watching));
+    assert!(s.inbox.iter().any(|i| i.name == "copy.pdf"));
+    assert!(copy.exists() && s.entries.is_empty());
+    app.pause(false).unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.auto_sort.as_ref().unwrap().caption, "自动整理中");
+    assert!(s.auto_sort.as_ref().unwrap().halt.is_none());
+    assert!(copy.exists() && s.entries.is_empty());
+    assert!(s
+        .inbox
+        .iter()
+        .any(|i| i.name == "copy.pdf" && i.condition == "missed" && !i.automatic));
+    app.tick(t0 + 30_000).unwrap();
+    assert!(copy.exists() && app.state().unwrap().entries.is_empty());
+
+    // Watch interruption: structured stop reason with check/resume entries.
+    app.inject_event(Event::Lost("未能监听「下载」· 模拟中断".into()));
+    app.tick(t0 + 31_000).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert!(s.paused);
+    assert_eq!(auto.caption, "监听中断");
+    assert_eq!(auto.focus.kind, "stopped");
+    assert!(auto.focus.title.contains("监听中断"));
+    assert!(auto.focus.detail.contains("模拟中断"));
+    let halt = auto.halt.as_ref().unwrap();
+    assert_eq!(halt.kind, "watch_lost");
+    let ids = action_ids(&auto.focus.actions);
+    assert!(ids.contains(&"check_sources") && ids.contains(&"resume"));
+    assert!(s.inbox.iter().any(|i| i.name == "copy.pdf"));
+    app.pause(false).unwrap();
+    let s = app.state().unwrap();
+    assert!(s.auto_sort.as_ref().unwrap().halt.is_none());
+    assert!(s.inbox.iter().any(|i| i.name == "copy.pdf"));
+    app.tick(t0 + 45_000).unwrap();
+    assert!(copy.exists() && app.state().unwrap().entries.is_empty());
+
+    // Unavailable source is reported separately from a manual pause.
+    app.halt_auto("source_unavailable", "目录授权需复核 · 源目录不可用".into())
+        .unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.caption, "来源不可用");
+    assert!(auto.focus.title.contains("来源不可用"));
+    assert!(auto.focus.detail.contains("源目录不可用"));
+    assert!(action_ids(&auto.focus.actions).contains(&"check_sources"));
+    assert!(auto.scope.sources.iter().all(|s| !s.watching));
+    assert!(s.inbox.iter().any(|i| i.name == "copy.pdf"));
+    app.pause(false).unwrap();
+    assert!(app
+        .state()
+        .unwrap()
+        .auto_sort
+        .as_ref()
+        .unwrap()
+        .halt
+        .is_none());
+
+    // Turning off every automatic grant leaves only suggestions.
+    let mut c = app.active.as_ref().unwrap().config.clone();
+    for r in &mut c.routes {
+        r.auto = false;
+    }
+    let trial = app.trial(c.clone(), 0).unwrap();
+    app.activate(c, &trial.token, &[true; 6]).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert!(!auto.scope.auto_allowed);
+    assert!(auto.scope.auto_kinds.is_empty());
+    assert!(auto.scope.summary.contains("当前只生成建议"));
+    assert_eq!(auto.focus.kind, "scope");
+    assert_eq!(auto.focus.title, "当前只生成建议");
+    assert_eq!(action_ids(&auto.focus.actions), vec!["view_scope"]);
+    // A genuine completion rename still must not move without a grant.
+    let temp = d.join("下载\\off.pdf.crdownload");
+    let off = d.join("下载\\off.pdf");
+    write_chunks(&temp, &[b"no-grant"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.tick(now()).unwrap();
+    fs::rename(&temp, &off).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let t = now();
+    app.tick(t).unwrap();
+    app.tick(t + 11_000).unwrap();
+    assert!(off.exists());
+    let s = app.state().unwrap();
+    assert!(s.entries.is_empty());
+    let item = s.inbox.iter().find(|i| i.name == "off.pdf").unwrap();
+    assert_eq!(item.condition, "type_not_authorized");
+    assert!(!item.automatic);
+    assert!(item.reason.contains("文件类型未开启自动移动"));
+    assert_eq!(s.auto_sort.as_ref().unwrap().focus.kind, "scope");
+
+    // A completed download whose type lacks permission is explained directly
+    // while another type still keeps some automatic scope alive.
+    let mut c = app.active.as_ref().unwrap().config.clone();
+    for r in &mut c.routes {
+        r.auto = r.kind == Kind::Image;
+    }
+    let trial = app.trial(c.clone(), 0).unwrap();
+    app.activate(c, &trial.token, &[true; 6]).unwrap();
+    let temp = d.join("下载\\typed.pdf.crdownload");
+    let typed = d.join("下载\\typed.pdf");
+    write_chunks(&temp, &[b"type"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.tick(now()).unwrap();
+    fs::rename(&temp, &typed).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let t = now();
+    app.tick(t).unwrap();
+    app.tick(t + 11_000).unwrap();
+    assert!(typed.exists());
+    let s = app.state().unwrap();
+    assert!(s.entries.is_empty());
+    let item = s.inbox.iter().find(|i| i.name == "typed.pdf").unwrap();
+    assert_eq!(item.condition, "type_not_authorized");
+    assert!(item.reason.contains("文件类型未开启自动移动"));
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert!(auto.scope.auto_allowed);
+    assert_eq!(auto.focus.kind, "blocked");
+    assert!(auto.focus.title.contains("文件类型未开启自动移动"));
+    assert_eq!(
+        action_ids(&auto.focus.actions),
+        vec!["adjust_scope", "open_pending"]
+    );
+
+    // Preview mode: only suggestions, never an automatic move.
+    let mut c = app.active.as_ref().unwrap().config.clone();
+    c.mode = Mode::Preview;
+    for r in &mut c.routes {
+        if r.kind == Kind::Document {
+            r.auto = true;
+        }
+    }
+    let trial = app.trial(c.clone(), 0).unwrap();
+    app.activate(c, &trial.token, &[true; 6]).unwrap();
+    let auto = app.state().unwrap().auto_sort;
+    let auto = auto.as_ref().unwrap();
+    assert!(!auto.scope.auto_allowed);
+    assert!(auto.scope.summary.contains("逐批预览"));
+    assert_eq!(auto.caption, "仅预览");
+    assert_eq!(auto.focus.title, "当前只生成建议");
+    let temp = d.join("下载\\preview.pdf.crdownload");
+    let preview = d.join("下载\\preview.pdf");
+    write_chunks(&temp, &[b"preview"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.tick(now()).unwrap();
+    fs::rename(&temp, &preview).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let t = now();
+    app.tick(t).unwrap();
+    app.tick(t + 11_000).unwrap();
+    assert!(preview.exists());
+    let s = app.state().unwrap();
+    assert!(s.entries.is_empty());
+    let item = s.inbox.iter().find(|i| i.name == "preview.pdf").unwrap();
+    assert_eq!(item.condition, "preview_only");
+
+    // Replacing the target directory during the grace period blocks the move.
+    let mut c = app.active.as_ref().unwrap().config.clone();
+    c.mode = Mode::Smart;
+    let trial = app.trial(c.clone(), 0).unwrap();
+    app.activate(c, &trial.token, &[true; 6]).unwrap();
+    let temp = d.join("下载\\wait.pdf.crdownload");
+    let wait = d.join("下载\\wait.pdf");
+    write_chunks(&temp, &[b"target-replaced"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.tick(now()).unwrap();
+    fs::rename(&temp, &wait).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let t = now();
+    app.tick(t).unwrap();
+    assert_eq!(app.state().unwrap().waiting, 1);
+    let docs = d.join("文档");
+    let old_docs = d.join("文档-旧");
+    fs::rename(&docs, &old_docs).unwrap();
+    fs::create_dir(&docs).unwrap();
+    app.tick(t + 11_000).unwrap();
+    assert!(wait.exists());
+    let s = app.state().unwrap();
+    assert!(s.entries.is_empty());
+    let item = s.inbox.iter().find(|i| i.name == "wait.pdf").unwrap();
+    assert_eq!(item.state, State::Conflict);
+    assert!(!item.automatic);
+    assert!(item.reason.contains("目录身份已改变"), "{}", item.reason);
+    assert_eq!(item.condition, "conflict");
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.focus.kind, "conflict");
+    assert!(auto.focus.title.contains("目录身份已改变"));
+    assert!(!docs.join("来自下载\\wait.pdf").exists());
+    fs::remove_dir(&docs).unwrap();
+    fs::rename(&old_docs, &docs).unwrap();
+    app.tick(t + 30_000).unwrap();
+    assert!(wait.exists());
+    assert!(app.state().unwrap().entries.is_empty());
+}
+
 #[test]
 fn topic_corpus_covers_names_titles_and_negative_controls() {
     let mut failures = vec![];
