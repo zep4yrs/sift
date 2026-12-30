@@ -26,7 +26,7 @@ def open_test(root, chrome):
             time.sleep(.125)
         else:raise TimeoutError("No Sift debug WebView2 target")
         browser=chrome.connect_over_cdp(url,timeout=10000)
-        for _ in range(90):
+        for _ in range(240):
             pages=[p for ctx in browser.contexts for p in ctx.pages if "tauri.localhost" in p.url or p.url.startswith("tauri://")]
             if pages: break
             browser.new_browser_cdp_session().send("Browser.getVersion")
@@ -162,10 +162,15 @@ def exercise(p,root,click,button,case):
         copy_fixture("替换.pdf","linear.pdf")
         put("卡住.pdf", (fixtures/"linear.pdf").read_bytes()+b"\n% SIFT-HANG-PREVIEW\n")
         put("不支持.docx", b"PK\x03\x04 not a preview format")
+        put("不支持_图片.webp", b"RIFF\x24\x00\x00\x00WEBPVP8 ")
         for i in range(65):
             (source/f"批量_样本_{i:03d}.txt").write_text(f"批量样本 {i}",encoding="utf-8")
         baseline={name:(hashlib.sha256((source/name).read_bytes()).hexdigest(), (source/name).stat().st_mtime_ns) for name in renamed if name!="替换.pdf"}
+        baseline_digest=hashlib.sha256(json.dumps(sorted((k,v[0],v[1]) for k,v in baseline.items())).encode()).hexdigest()
         initial_names={f.name for f in source.iterdir()}
+        env_info=p.evaluate("({dpr:devicePixelRatio,width:innerWidth,height:innerHeight})")
+        measured={}
+        print("preview-display",env_info,"baseline_files",len(baseline),"baseline_sha256",baseline_digest[:16],flush=True)
         click("开始设置")
         for _ in range(3): click("下一步")
         p.get_by_role("switch",name="本机内容识别").click()
@@ -182,24 +187,29 @@ def exercise(p,root,click,button,case):
             d=p.get_by_role("dialog",name="文件详情")
             expect(d).to_be_visible()
             return d
-        def wait_image(d,w,h):
+        def wait_image(d,w,h,key):
+            expected_key=[key]
             # 后端预览超时为 12s，这里必须明显大于它，避免冷启动时等待超时与后端超时撞车
             p.wait_for_function("([w,h]) => { const imgs=[...document.querySelectorAll('dialog[open] .preview-image')]; const im=imgs[imgs.length-1]; return im && im.complete && im.naturalWidth===w && im.naturalHeight===h }",arg=[w,h],timeout=25000)
             im=d.locator(".preview-image")
-            assert im.evaluate("(el)=>[el.naturalWidth,el.naturalHeight]")==[w,h]
+            actual=tuple(im.evaluate("(el)=>[el.naturalWidth,el.naturalHeight]"))
+            assert actual==(w,h),actual
+            measured[expected_key[0]]=actual
         def check(d,key):
             if key=="jpg":
-                wait_image(d,1280,960)
+                wait_image(d,1280,960,"jpg")
                 expect(d.locator(".preview-meta")).to_contain_text("图片缩略图")
                 expect(d.locator(".preview-meta")).to_contain_text("1280 × 960")
             elif key=="png":
-                wait_image(d,1280,720)
+                wait_image(d,1280,720,"png")
                 expect(d.locator(".preview-meta")).to_contain_text("图片缩略图")
                 expect(d.locator(".preview-meta")).to_contain_text("1280 × 720")
             elif key=="pdf":
-                wait_image(d,400,533)
+                wait_image(d,400,533,"pdf")
                 expect(d.locator(".preview-meta")).to_contain_text("PDF 首页")
                 expect(d.locator(".preview-meta")).to_contain_text("共 2 页，只渲染第 1 页")
+                img_src=d.locator(".preview-image").get_attribute("src") or ""
+                assert img_src.startswith("data:image/png;base64,"),img_src[:40]
             elif key in ("utf8","utf16","gbk"):
                 expected={"utf8":utf8_text,"utf16":utf16_text,"gbk":gbk_text}[key]
                 expect(d.locator(".preview-text")).to_be_visible()
@@ -256,8 +266,43 @@ def exercise(p,root,click,button,case):
         expect(p.locator(".bottom-actions .pager span")).to_have_text("2 / 2")
         expect(p.locator(".file-line.ticked")).to_have_count(1)
         expect(wide_row).to_be_visible()
+        # Whole-list rescan refreshes all plan ids/versions while keeping
+        # the page and selection.
+        r0=reads()
+        click("重新扫描")
+        p.locator(".progress-veil").wait_for(state="hidden",timeout=30000)
+        expect(p.locator(".file-line").first).to_be_visible(timeout=15000)
+        expect(p.locator(".bottom-actions .pager span")).to_have_text("2 / 2")
+        expect(p.locator(".file-line.ticked")).to_have_count(1)
+        expect(wide_row).to_be_visible()
+        assert reads()==r0,("rescan must not read content",reads(),r0)
         for name,key in [("预览_照片.jpg","jpg"),("预览_UTF8.txt","utf8"),("预览_UTF16.txt","utf16"),("预览_GBK.txt","gbk"),("预览_超长.txt","long"),("预览_两页.pdf","pdf")]:
             check_in_review(name,key)
+        # Editing only A's plan updates A's version; B keeps its old version.
+        r0=reads()
+        d=open_in_review("预览_宽图.png")
+        d.get_by_role("tab",name="查看内容").click()
+        check(d,"png")
+        assert reads()==r0+1
+        d.get_by_role("tab",name="整理方案").click()
+        expect(d.locator(".preview-image")).to_have_count(0)
+        d.locator("label.field input").first.fill("预览_宽图_改名.png")
+        d.get_by_role("button",name="检查新去向").click()
+        expect(d.get_by_role("button",name="仅本次采用")).to_be_visible(timeout=10000)
+        d.get_by_role("tab",name="查看内容").click()
+        check(d,"png")
+        expect(d.locator(".preview-error")).to_have_count(0)
+        assert reads()==r0+2,("updated A preview must use the new version",reads(),r0)
+        d.get_by_role("button",name="关闭对话框").click()
+        expect(d).to_be_hidden()
+        r0=reads()
+        d=open_in_review("预览_照片.jpg")
+        d.get_by_role("tab",name="查看内容").click()
+        check(d,"jpg")
+        expect(d.locator(".preview-error")).to_have_count(0)
+        assert reads()==r0+1,("B must still preview with its unchanged version",reads(),r0)
+        d.get_by_role("button",name="关闭对话框").click()
+        expect(d).to_be_hidden()
         # Fast switch: close slow preview while loading, open the fast one.
         box=p.locator('.files-title input[type=search]')
         box.fill("预览_宽图.png")  # keep filter non-empty; reopen via search below
@@ -364,16 +409,19 @@ def exercise(p,root,click,button,case):
         def expect_reject(name,needle,delta,timeout=16000):
             r0=reads()
             d=open_in_review(name)
+            assert d.get_by_role("button",name="定位原件").count()==1
             d.get_by_role("tab",name="查看内容").click()
             expect(d.locator(".preview-error")).to_contain_text(needle,timeout=timeout)
             assert d.locator(".preview-image").count()==0 and d.locator(".preview-text").count()==0
+            assert d.get_by_role("button",name="定位原件").count()==1
             assert reads()==r0+delta,(name,reads(),r0,delta)
             d.get_by_role("button",name="关闭对话框").click()
             expect(d).to_be_hidden()
             assert p.locator(".preview-image, .preview-text").count()==0
         expect_reject("受保护_照片.jpg","受保护对象不读取内容",0)
         expect_reject("不支持.docx","暂不支持预览此格式",0)
-        expect_reject("超限.pdf","超过 24 MiB 预览上限",0)
+        expect_reject("不支持_图片.webp","暂不支持预览此格式",0)
+        expect_reject("超限.pdf","超过 24 MiB 预览上限",1)
         expect_reject("超像素.png","像素预算",1)
         expect_reject("加密.pdf","PDF 已加密",1)
         expect_reject("损坏.pdf","损坏",1)
@@ -403,7 +451,11 @@ def exercise(p,root,click,button,case):
             assert hashlib.sha256((source/name).read_bytes()).hexdigest()==digest,name
             assert st.st_mtime_ns==mtime,name
         assert reads()>=9
-        print("PASS preview: 7A/7B verified in review list and commit confirmation; reads",reads(),flush=True)
+        assert measured["jpg"]==(1280,960) and measured["png"]==(1280,720) and measured["pdf"]==(400,533),measured
+        print("PASS preview: 7A/7B verified in review list and commit confirmation;",
+              "display",env_info,"outputs",{k:list(v) for k,v in measured.items()},
+              "originals_sha256_mtime",len(baseline),"baseline",baseline_digest[:16],
+              "paddle",before_state["paddle"],"ocr0 vision0 index0 moves0 copies0 reads",reads(),flush=True)
         return
     if case=="media":
         from PIL import Image

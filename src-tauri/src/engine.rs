@@ -181,18 +181,14 @@ impl Engine {
         Ok(app)
     }
     pub fn state(&self) -> Result<Snapshot> {
-        let active_revision = self
-            .active
-            .as_ref()
-            .map(|a| a.revision.clone())
-            .unwrap_or_default();
+        let active = self.active.as_ref();
         let mut inbox: Vec<Item> = self
             .inbox
             .values()
             .filter_map(|i| {
                 self.plans.get(i).map(|p| {
                     let mut item = p.item.clone();
-                    item.preview_version = self.version_for(&active_revision, &p.stamp.object);
+                    item.preview_version = self.version_for(active, &p.item.id, &p.stamp);
                     item
                 })
             })
@@ -203,7 +199,7 @@ impl Engine {
             }
             let mut item = archive::empty_item(&file.path, &file.stamp);
             item.id = format!("wait-{}", file.stamp.object);
-            item.preview_version = self.version_for(&active_revision, &file.stamp.object);
+            item.preview_version = self.version_for(active, &item.id, &file.stamp);
             item.scope = "新增".into();
             item.block(
                 State::Waiting,
@@ -258,13 +254,65 @@ impl Engine {
             preview_reads: self.preview_reads,
         })
     }
-    fn version_for(&self, active_revision: &str, object: &str) -> String {
-        format!("{active_revision}:{}:{object}", self.preview_epoch)
+    /// Per-item preview version. It binds the active permission revision, the
+    /// plan item id, the full file stamp and the global list generation, so a
+    /// single-item plan edit only changes that item's version while another
+    /// item keeps a valid version. It is never derived from scan.token or the
+    /// active revision alone.
+    fn version_for(&self, active: Option<&Active>, id: &str, stamp: &Stamp) -> String {
+        let Some(a) = active else {
+            return String::new();
+        };
+        let mode = match a.config.mode {
+            Mode::Rules => "rules",
+            Mode::Smart => "smart",
+            Mode::Preview => "preview",
+        };
+        let mut sources: Vec<String> = a.config.sources.iter().map(|p| key(p)).collect();
+        sources.sort();
+        let input = format!(
+            "sift-preview-v1\nactive={}\nglobal={}\nmode={}\nread={}\nid={}\nobject={}\nsize={}\nmodified={}\ncreated={}\ndirectory={}\nsources={}",
+            a.revision,
+            self.preview_epoch,
+            mode,
+            a.config.read_content,
+            id,
+            stamp.object,
+            stamp.size,
+            stamp.modified,
+            stamp.created,
+            stamp.directory,
+            sources.join(";")
+        );
+        blake3::hash(input.as_bytes()).to_hex().to_string()
     }
+    /// Whole-list invalidation (settings, rescan, pause, commit, undo). Per-item
+    /// plan edits must use `replace_plan` / plan removal instead.
     fn invalidate_preview(&mut self) {
         self.preview = None;
         self.preview_epoch = self.preview_epoch.wrapping_add(1);
         self.preview_seq = self.preview_seq.wrapping_add(1);
+    }
+    /// Replace one plan item with a newly identified plan (customize, folder
+    /// inspection, deep review). The retired id is removed from the plan map
+    /// and inbox so late results and old versions are rejected, while every
+    /// other item keeps its preview version and active lease.
+    fn replace_plan(&mut self, old_id: &str, plan: Plan) -> Item {
+        let new_id = plan.item.id.clone();
+        self.plans.remove(old_id);
+        for value in self.inbox.values_mut() {
+            if value == old_id {
+                *value = new_id.clone();
+            }
+        }
+        if self.preview.as_ref().is_some_and(|l| l.id == old_id) {
+            self.preview = None;
+            self.preview_seq = self.preview_seq.wrapping_add(1);
+        }
+        let mut item = plan.item.clone();
+        item.preview_version = self.version_for(self.active.as_ref(), &new_id, &plan.stamp);
+        self.plans.insert(new_id, plan);
+        item
     }
     pub fn notice(&mut self, n: String) {
         if self.notices.last() != Some(&n) {
@@ -860,7 +908,7 @@ impl Engine {
                 plan.item.state = State::Ready;
             }
             if retain {
-                plan.item.preview_version = self.version_for(&a.revision, &plan.stamp.object);
+                plan.item.preview_version = self.version_for(Some(a), &plan.item.id, &plan.stamp);
             }
             scan.items.push(plan.item.clone());
             if retain {
@@ -1023,11 +1071,7 @@ impl Engine {
         p.item.state = State::Review;
         p.item.automatic = false;
         p.expires = now() + 120_000;
-        let object = p.stamp.object.clone();
-        self.invalidate_preview();
-        let mut item = p.item.clone();
-        item.preview_version = self.version_for(&a.revision, &object);
-        self.plans.insert(item.id.clone(), p);
+        let item = self.replace_plan(item_id, p);
         Ok(item)
     }
     pub fn customize(&mut self, choice: &Choice) -> Result<Item> {
@@ -1038,11 +1082,7 @@ impl Engine {
             .context("此预览已过期")?
             .customize(choice, &a, &self.db)?;
         p.item.id = id();
-        let object = p.stamp.object.clone();
-        self.invalidate_preview();
-        let mut item = p.item.clone();
-        item.preview_version = self.version_for(&a.revision, &object);
-        self.plans.insert(item.id.clone(), p);
+        let item = self.replace_plan(&choice.id, p);
         Ok(item)
     }
     pub fn keep(&mut self, ids: &[String], hold: bool) -> Result<()> {
@@ -1074,10 +1114,25 @@ impl Engine {
             self.incoming.remove(&k);
             modified.insert(object);
         }
-        // Discard every preview of the same file, including customized copies.
-        self.plans
-            .retain(|_, p| !modified.contains(&p.stamp.object));
-        self.invalidate_preview();
+        // Retire only the plans of the files that were kept or released;
+        // other items in the checklist keep their versions and previews.
+        let mut removed = Vec::new();
+        self.plans.retain(|id, p| {
+            if modified.contains(&p.stamp.object) {
+                removed.push(id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|l| removed.contains(&l.id))
+        {
+            self.preview = None;
+            self.preview_seq = self.preview_seq.wrapping_add(1);
+        }
         self.save_inbox()?;
         self.revision += 1;
         Ok(())
@@ -1732,14 +1787,7 @@ impl Engine {
                 "GLM-OCR 的建议需要你确认，本次复核没有移动文件",
             );
         }
-        self.invalidate_preview();
-        let mut item = new.item.clone();
-        item.preview_version = self.version_for(&a.revision, &old.stamp.object);
-        if old.item.scope == "新增" {
-            self.enqueue(new)
-        } else {
-            self.plans.insert(item.id.clone(), new);
-        }
+        let item = self.replace_plan(&old.item.id, new);
         Ok(item)
     }
     /// Read-only preview begins here. Only a plan item id and the current
@@ -1763,7 +1811,8 @@ impl Engine {
                 .values()
                 .find(|v| v.stamp.object == object)
                 .context("文件观察已结束，请刷新后再查看")?;
-            let expected = self.version_for(&a.revision, &file.stamp.object);
+            let wait_id = format!("wait-{object}");
+            let expected = self.version_for(Some(&a), &wait_id, &file.stamp);
             ensure!(version == expected, "清单已更新，请重新打开这份文件");
             bail!("文件仍在下载或写入中，暂不读取内容");
         }
@@ -1793,12 +1842,9 @@ impl Engine {
             matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "txt" | "pdf"),
             "暂不支持预览此格式 · 仅支持 JPG、PNG、TXT 和 PDF 首页"
         );
-        if ext != "txt" {
-            ensure!(
-                p.stamp.size <= reader::MAX_BYTES,
-                "文件超过 24 MiB 预览上限，未读取原件"
-            );
-        }
+        // Size/budget failures are reported by the reader stage and count as
+        // read attempts; permission, protection and identity are refused here
+        // before any content read is attempted.
         ensure!(p.stamp.size > 0, "空文件没有可预览的内容");
         let dir = path.parent().context("来源不可用")?;
         ensure!(
@@ -1817,7 +1863,7 @@ impl Engine {
             p.revision == a.revision && now() < p.expires,
             "设置或清单已更新，请重新打开这份文件"
         );
-        let expected = self.version_for(&a.revision, &p.stamp.object);
+        let expected = self.version_for(Some(&a), &p.item.id, &p.stamp);
         ensure!(
             version == expected,
             "清单或整理计划已更新，请重新打开这份文件"
@@ -1858,7 +1904,14 @@ impl Engine {
             .get(&job.id)
             .context("文件已不在当前清单中，预览结果已丢弃")?;
         ensure!(
-            p.revision == a.revision && p.stamp == job.stamp && p.stamp.object == job.object,
+            p.revision == a.revision
+                && p.stamp == job.stamp
+                && p.stamp.object == job.object
+                && p.item.id == job.id,
+            "文件或整理计划已变化，预览结果已丢弃"
+        );
+        ensure!(
+            self.version_for(Some(a), &job.id, &job.stamp) == job.version,
             "文件或整理计划已变化，预览结果已丢弃"
         );
         ensure!(

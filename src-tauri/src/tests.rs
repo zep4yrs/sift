@@ -2650,10 +2650,12 @@ fn preview_text_encodings_and_limits() {
     assert_eq!(r.text.len(), PREVIEW_TEXT_LIMIT);
     assert_eq!(r.limit, PREVIEW_TEXT_LIMIT);
     assert!(preview_decode("txt", b"abc\0def", false).is_err());
-    let unsupported = preview_decode("docx", b"PK", false)
-        .unwrap_err()
-        .to_string();
-    assert!(unsupported.contains("暂不支持"), "{unsupported}");
+    for ext in ["docx", "webp", "heic"] {
+        let unsupported = preview_decode(ext, b"bytes", false)
+            .unwrap_err()
+            .to_string();
+        assert!(unsupported.contains("暂不支持"), "{ext}: {unsupported}");
+    }
 }
 
 #[test]
@@ -2720,8 +2722,13 @@ fn preview_pdf_renders_only_first_page_and_handles_encryption_and_damage() {
 
 #[test]
 fn preview_pipe_times_out_with_a_clear_reason() {
-    let mut cmd = std::process::Command::new("cmd.exe");
-    cmd.args(["/c", "ping -n 6 127.0.0.1 >nul"]);
+    // Use the Windows ping by absolute path: development PATHs may shadow
+    // ping with a BusyBox build that rejects -n.
+    let mut cmd = std::process::Command::new(
+        Path::new(&std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+            .join(r"System32\ping.exe"),
+    );
+    cmd.args(["-n", "6", "127.0.0.1"]);
     let start = std::time::Instant::now();
     let err = crate::reader::pipe_with_timeout(
         cmd,
@@ -2756,6 +2763,8 @@ fn preview_guards_permissions_identity_version_and_switching() {
     fs::write(&photo, include_bytes!("../fixtures/preview-photo.jpg")).unwrap();
     fs::write(&companion, "xmp").unwrap();
     fs::write(&docx, b"PK not a preview format").unwrap();
+    fs::write(source.join("图片.webp"), b"RIFF....WEBP").unwrap();
+    fs::write(source.join("图片.heic"), b"ftypheic").unwrap();
     fs::File::create(&big)
         .unwrap()
         .set_len(24 * 1024 * 1024 + 1)
@@ -2828,11 +2837,16 @@ fn preview_guards_permissions_identity_version_and_switching() {
         .unwrap_err()
         .to_string();
     assert!(unsupported.contains("暂不支持"), "{unsupported}");
-    let oversized = app
-        .preview_begin(&find("超大.pdf").id, &find("超大.pdf").preview_version)
+    let webp = app
+        .preview_begin(&find("图片.webp").id, &find("图片.webp").preview_version)
         .unwrap_err()
         .to_string();
-    assert!(oversized.contains("24 MiB"), "{oversized}");
+    assert!(webp.contains("暂不支持"), "{webp}");
+    let heic = app
+        .preview_begin(&find("图片.heic").id, &find("图片.heic").preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(heic.contains("暂不支持"), "{heic}");
     // Stale version and stale plan are rejected without a read.
     let stale = app
         .preview_begin(&a.id, "old-version")
@@ -2840,6 +2854,21 @@ fn preview_guards_permissions_identity_version_and_switching() {
         .to_string();
     assert!(stale.contains("更新"), "{stale}");
     assert_eq!(app.state().unwrap().preview_reads, reads);
+    // Oversized input is a read-stage failure: it is explained and counted
+    // as a preview read attempt with no residual lease.
+    let big = find("超大.pdf");
+    let big_job = app.preview_begin(&big.id, &big.preview_version).unwrap();
+    assert_eq!(app.state().unwrap().preview_reads, reads + 1);
+    let big_err = app
+        .preview_finish(
+            &big_job,
+            crate::reader::preview(&big_job.path, &big_job.stamp, None),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(big_err.contains("24 MiB"), "{big_err}");
+    assert!(!app.preview_active());
+    let reads = app.state().unwrap().preview_reads;
     // Replaced file identity is rejected before any read.
     fs::write(&note, "已经被替换成不同长度的内容").unwrap();
     let changed = app
@@ -2926,4 +2955,143 @@ fn preview_guards_permissions_identity_version_and_switching() {
         assert!(err.contains(needle), "{name}: {err}");
         assert!(!app.preview_active());
     }
+}
+
+#[test]
+fn preview_customize_updates_only_the_changed_item_version() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    fs::write(source.join("甲.txt"), "甲文件内容").unwrap();
+    fs::write(source.join("乙.txt"), "乙文件内容").unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    let a = scan
+        .items
+        .iter()
+        .find(|i| i.name == "甲.txt")
+        .unwrap()
+        .clone();
+    let b = scan
+        .items
+        .iter()
+        .find(|i| i.name == "乙.txt")
+        .unwrap()
+        .clone();
+    assert_ne!(a.preview_version, b.preview_version);
+    let reads0 = app.state().unwrap().preview_reads;
+    // A preview is in flight when A's plan is edited.
+    let job_a_old = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    assert_eq!(app.state().unwrap().preview_reads, reads0 + 1);
+    let mut edit = Choice::original(a.id.clone());
+    edit.custom_name = Some("甲_改名.txt".into());
+    let a2 = app.customize(&edit).unwrap();
+    assert_ne!(a2.id, a.id);
+    assert_ne!(a2.preview_version, a.preview_version);
+    assert!(!a2.preview_version.is_empty());
+    assert_eq!(
+        app.state().unwrap().preview_reads,
+        reads0 + 1,
+        "customize itself must not read content"
+    );
+    // The old A in-flight result is discarded even if supplied as success.
+    let late = app.preview_finish(
+        &job_a_old,
+        Ok(crate::reader::Preview {
+            kind: "text".into(),
+            text: "旧甲内容".into(),
+            encoding: "UTF-8".into(),
+            ..Default::default()
+        }),
+    );
+    assert!(late.is_err());
+    assert!(late.unwrap_err().to_string().contains("丢弃"));
+    assert!(!app.preview_active());
+    // Retired A id/version is refused without a read.
+    let old = app
+        .preview_begin(&a.id, &a.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        old.contains("不在当前清单") || old.contains("失效"),
+        "{old}"
+    );
+    assert_eq!(app.state().unwrap().preview_reads, reads0 + 1);
+    // B keeps its original version and previews successfully.
+    assert_eq!(
+        app.plans.get(&b.id).unwrap().item.preview_version,
+        b.preview_version
+    );
+    let job_b = app.preview_begin(&b.id, &b.preview_version).unwrap();
+    let b_result = app
+        .preview_finish(
+            &job_b,
+            crate::reader::preview(&job_b.path, &job_b.stamp, None),
+        )
+        .unwrap();
+    assert!(b_result.text.contains("乙文件内容"));
+    assert_eq!(app.state().unwrap().preview_reads, reads0 + 2);
+    assert!(app.preview_active());
+    app.preview_release(&b.id, &b.preview_version);
+    // The updated A version previews the same original file.
+    let job_a2 = app.preview_begin(&a2.id, &a2.preview_version).unwrap();
+    let a2_result = app
+        .preview_finish(
+            &job_a2,
+            crate::reader::preview(&job_a2.path, &job_a2.stamp, None),
+        )
+        .unwrap();
+    assert!(a2_result.text.contains("甲文件内容"));
+    assert_eq!(app.state().unwrap().preview_reads, reads0 + 3);
+    // Editing A again while B has an in-flight preview does not discard B.
+    let job_b2 = app.preview_begin(&b.id, &b.preview_version).unwrap();
+    let mut edit2 = Choice::original(a2.id.clone());
+    edit2.custom_name = Some("甲_再改名.txt".into());
+    let a3 = app.customize(&edit2).unwrap();
+    assert_ne!(a3.preview_version, a2.preview_version);
+    assert!(!app.plans.contains_key(&a2.id));
+    assert!(
+        app.preview_active(),
+        "B lease stays active while A's plan is edited"
+    );
+    let b2_result = app
+        .preview_finish(
+            &job_b2,
+            crate::reader::preview(&job_b2.path, &job_b2.stamp, None),
+        )
+        .unwrap();
+    assert!(b2_result.text.contains("乙文件内容"));
+    assert_eq!(app.state().unwrap().preview_reads, reads0 + 4);
+    app.preview_release(&b.id, &b.preview_version);
+    assert!(!app.preview_active());
+    let retired = app
+        .preview_begin(&a2.id, &a2.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        retired.contains("不在当前清单") || retired.contains("失效"),
+        "{retired}"
+    );
+    let job_a3 = app.preview_begin(&a3.id, &a3.preview_version).unwrap();
+    let a3_result = app
+        .preview_finish(
+            &job_a3,
+            crate::reader::preview(&job_a3.path, &job_a3.stamp, None),
+        )
+        .unwrap();
+    assert!(a3_result.text.contains("甲文件内容"));
+    assert_eq!(app.state().unwrap().preview_reads, reads0 + 5);
+    app.preview_release(&a3.id, &a3.preview_version);
+    // Neither file was renamed or moved by preview or customization.
+    assert_eq!(
+        fs::read_to_string(source.join("甲.txt")).unwrap(),
+        "甲文件内容"
+    );
+    assert_eq!(
+        fs::read_to_string(source.join("乙.txt")).unwrap(),
+        "乙文件内容"
+    );
+    assert!(app.state().unwrap().entries.is_empty());
+    assert_eq!(app.index_progress().phase, "idle");
 }

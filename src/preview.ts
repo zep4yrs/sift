@@ -40,7 +40,9 @@ export function previewCaption(result: PreviewResult) {
   return `图片缩略图 · ${size} · 等比缩小，长边不超过 1280 像素`
 }
 
+// Image and PDF previews are always PNG by contract. The frontend never uses
+// a server-supplied MIME string to build a data URL.
 export function previewDataUrl(result: PreviewResult) {
   if (!result.data || !previewKinds.includes(result.kind as (typeof previewKinds)[number])) return ''
-  return `data:${result.mime || 'image/png'};base64,${result.data}`
+  return `data:image/png;base64,${result.data}`
 }

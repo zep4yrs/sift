@@ -436,8 +436,11 @@ pub(crate) fn pipe_with_timeout(
         {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = tx.join();
-            let _ = rx.join();
+            // Never block the request on a pipe reader after killing the
+            // worker: a library descendant holding stdout open must not keep
+            // the UI waiting past the time budget.
+            drop(tx);
+            drop(rx);
             bail!("{timed_out}");
         }
         std::thread::sleep(Duration::from_millis(30));
@@ -741,15 +744,18 @@ pub fn preview_worker(ext: &str, truncated: bool) -> Result<()> {
     io::stdout().write_all(&serde_json::to_vec(&result)?)?;
     Ok(())
 }
-fn preview_timeout() -> Duration {
+fn preview_timeout(input: &[u8]) -> Duration {
     #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("SIFT_TEST_PREVIEW_TIMEOUT_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|ms| *ms > 0)
-    {
-        return Duration::from_millis(ms);
+    if input.windows(17).any(|w| w == b"SIFT-HANG-PREVIEW") {
+        if let Some(ms) = std::env::var("SIFT_TEST_PREVIEW_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|ms| *ms > 0)
+        {
+            return Duration::from_millis(ms);
+        }
     }
+    let _ = input;
     PREVIEW_TIMEOUT
 }
 /// Validate a planned file under its recorded stamp and render a bounded
@@ -786,9 +792,9 @@ pub fn preview(
     if cfg!(test) {
         return preview_decode(&ext, &input, truncated);
     }
+    let timeout = preview_timeout(&input);
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["--local-preview", &ext, if truncated { "1" } else { "0" }]);
-    let timeout = preview_timeout();
     let message = format!(
         "预览读取超时（超过 {:.1} 秒），原件未动，结果已丢弃",
         timeout.as_secs_f64()

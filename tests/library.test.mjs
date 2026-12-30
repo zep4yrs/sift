@@ -195,6 +195,8 @@ test('preview stays collapsed behind explicit permission, format and state gates
   assert.match(previewBlockedReason(item, previewSnap({ readContent: false })), /内容读取已关闭/)
   assert.match(previewBlockedReason(item, previewSnap({ mode: 'rules' })), /规则自动模式/)
   assert.match(previewBlockedReason(previewItem('说明.docx'), previewSnap()), /暂不支持预览此格式/)
+  assert.match(previewBlockedReason(previewItem('照片.webp'), previewSnap()), /暂不支持预览此格式/)
+  assert.match(previewBlockedReason(previewItem('照片.heic'), previewSnap()), /暂不支持预览此格式/)
   assert.match(previewBlockedReason(previewItem('旅行.jpg', { state: 'protected', reason: '受保护' }), previewSnap()), /受保护对象/)
   assert.match(previewBlockedReason(previewItem('下载中.pdf', { state: 'waiting' }), previewSnap()), /写入中/)
   assert.match(previewBlockedReason(previewItem('文件夹', { directory: true }), previewSnap()), /文件夹/)
@@ -212,5 +214,6 @@ test('preview captions describe text truncation, PDF first page and thumbnail si
     '图片缩略图 · 1280 × 720 · 等比缩小，长边不超过 1280 像素',
   )
   assert.equal(previewDataUrl({ kind: 'image', mime: 'image/png', data: 'AAAA' }), 'data:image/png;base64,AAAA')
+  assert.equal(previewDataUrl({ kind: 'pdf', mime: 'text/html', data: 'AAAA' }), 'data:image/png;base64,AAAA')
   assert.equal(previewDataUrl({ kind: 'text', text: 'no image' }), '')
 })

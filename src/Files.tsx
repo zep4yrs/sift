@@ -477,7 +477,7 @@ export function HistoryPage({
   )
 }
 function ItemDetail({
-  item,
+  item: initial,
   s,
   close,
   task,
@@ -494,120 +494,123 @@ function ItemDetail({
   deep: (i: Item) => void
   s: Snapshot
   close: () => void
-  customized: (p: Item) => void
+  customized: (previousId: string, next: Item) => void
   after: () => Promise<void>
 } & Pick<FileProps, 'task' | 'teach' | 'approve' | 'notify'>) {
+  const [current, setCurrent] = useState(initial)
   const options = [
     ...new Set([
       ...s.config.routes.filter((r) => r.enabled).map((r) => r.root),
       ...s.config.topics.filter((t) => t.enabled).map((t) => t.root),
     ]),
   ]
-  const dest = item.to ? dirname(item.to) : ''
+  const dest = current.to ? dirname(current.to) : ''
   const root = options.find((r) => dest === r || dest.startsWith(r + '\\')) ?? options[0] ?? ''
   const [target, setTarget] = useState(root)
   const [folder, setFolder] = useState(
     dest.startsWith(root) ? dest.slice(root.length).replace(/^\\/, '') : '',
   )
-  const [name, setName] = useState(item.to ? basename(item.to) : item.name)
+  const [name, setName] = useState(current.to ? basename(current.to) : current.name)
   const [checked, setChecked] = useState<Item | null>(null)
   const [installModel, showModel] = useState(false)
   const canRead =
     s.config.mode !== 'rules' &&
     s.config.readContent &&
-    item.size > 0 &&
-    item.size <= 24 * 1024 * 1024 &&
-    !item.directory &&
-    !['protected', 'waiting', 'held'].includes(item.state) &&
-    /\.(pdf|png|tiff?|heic|webp|bmp|jpe?g)$/i.test(item.name)
-  const editable = item.directory || !['protected', 'waiting'].includes(item.state)
+    current.size > 0 &&
+    current.size <= 24 * 1024 * 1024 &&
+    !current.directory &&
+    !['protected', 'waiting', 'held'].includes(current.state) &&
+    /\.(pdf|png|tiff?|heic|webp|bmp|jpe?g)$/i.test(current.name)
+  const editable = current.directory || !['protected', 'waiting'].includes(current.state)
   const [hasChanged, mark] = useState(false)
   const check = async () => {
-    const op = item.directory ? 'inspect_dir' : 'customize'
+    const op = current.directory ? 'inspect_dir' : 'customize'
     await task(
-      item.directory ? '检查目录结构' : '核对原名与去向',
+      current.directory ? '检查目录结构' : '核对原名与去向',
       () =>
         call<Item>(
           op,
-          item.directory
-            ? { id: item.id, target, folder }
-            : { choice: { id: item.id, keepName: false, customName: name, target, folder } },
+          current.directory
+            ? { id: current.id, target, folder }
+            : { choice: { id: current.id, keepName: false, customName: name, target, folder } },
         ),
       (p) => {
         setChecked(p)
+        if (p.id !== current.id) customized(current.id, p)
+        setCurrent(p)
         mark(false)
       },
     )
   }
   const example = () => {
-    const raw = (item.insight.bundle || item.insight.title || item.name.replace(/\.[^.]+$/, ''))
+    const raw = (current.insight.bundle || current.insight.title || current.name.replace(/\.[^.]+$/, ''))
       .replace(/[_\s-]*[A-Z]卷$/, '')
       .replace(/[\\/*?|]/g, '')
       .slice(0, 64)
-    const related = item.insight.bundle
+    const related = current.insight.bundle
       ? peers.filter(
-          (p) => p.insight.bundle === item.insight.bundle && dirname(p.from) === dirname(item.from),
+          (p) => p.insight.bundle === current.insight.bundle && dirname(p.from) === dirname(current.from),
         )
-      : [item]
+      : [current]
     const extensions = Array.from(
       new Set(related.map((p) => p.name.split('.').at(-1)?.toLowerCase()).filter(Boolean)),
     ).join(', ')
     teach({
       anchor: raw,
-      source: dirname(item.from),
+      source: dirname(current.from),
       root: target,
       folder,
       extensions,
       exclude: raw.includes('试卷') ? '答案、讲义、题源、解析' : '',
       enabled: true,
-      rename: !!item.insight.suggestion && s.config.smartNames,
+      rename: !!current.insight.suggestion && s.config.smartNames,
     })
   }
-  const submit = checked ?? item
+  const submit = checked ?? current
   return (
     <FileDetail
-      item={item}
+      item={current}
       s={s}
       close={close}
-      locate={() => task('', () => call('locate', { id: item.id, history: false }))}
+      locate={() => task('', () => call('locate', { id: current.id, history: false }))}
       plan={
         <>
       <dl className="details">
         <dt>来源</dt>
         <dd>
-          {readable(dirname(item.from), s)}
-          {!item.directory && ' · ' + bytes(item.size)}
+          {readable(dirname(current.from), s)}
+          {!current.directory && ' · ' + bytes(current.size)}
         </dd>
         <dt>当前判断</dt>
-        <dd>{item.reason}</dd>
-        {item.insight.title && (
+        <dd>{current.reason}</dd>
+        {current.insight.title && (
           <>
             <dt>识别标题</dt>
-            <dd>{item.insight.title}</dd>
+            <dd>{current.insight.title}</dd>
           </>
         )}
-        {item.insight.tone && (
+        {current.insight.tone && (
           <>
             <dt>封面主色</dt>
-            <dd>{item.insight.tone} · 仅供查找</dd>
+            <dd>{current.insight.tone} · 仅供查找</dd>
           </>
         )}
-        {item.insight.origin && (
+        {current.insight.origin && (
           <>
             <dt>本机识别</dt>
-            <dd>{item.insight.origin}</dd>
+            <dd>{current.insight.origin}</dd>
           </>
         )}
-        {item.insight.evidence && !item.reason.includes(item.insight.evidence) && (
+        {current.insight.evidence && !current.reason.includes(current.insight.evidence) && (
           <>
             <dt>识别依据</dt>
-            <dd>{item.insight.evidence}</dd>
+            <dd>{current.insight.evidence}</dd>
           </>
         )}
-        {item.group && (
+        {current.group && (
           <>
             <dt>建议分组</dt>
-            <dd>{item.group}</dd>
+            <dd>{current.group}</dd>
           </>
         )}
       </dl>
@@ -624,7 +627,7 @@ function ItemDetail({
         </div>
       )}
       {installModel && <ModelInstaller installed={s.vision} close={() => showModel(false)} notify={notify} />}
-      {canRead && s.vision && !item.insight.origin.includes('GLM-OCR') && (
+      {canRead && s.vision && !current.insight.origin.includes('GLM-OCR') && (
         <div className="deep-choice">
           <div>
             <b>标题看不清？</b>
@@ -634,7 +637,7 @@ function ItemDetail({
             className="secondary"
             onClick={() => {
               close()
-              deep(item)
+              deep(current)
             }}
           >
             <ScanText size={16} />
@@ -644,13 +647,13 @@ function ItemDetail({
       )}
       {editable && (
         <>
-          {!item.directory && (
+          {!current.directory && (
             <label className="field">
               归档名称
               <button
                 className="inline-link"
                 onClick={() => {
-                  setName(item.name)
+                  setName(current.name)
                   mark(true)
                 }}
               >
@@ -698,19 +701,19 @@ function ItemDetail({
             <ArrowRight size={15} />
             {readable(join(target, folder, name), s)}
           </p>
-          {item.directory ? (
+          {current.directory ? (
             <p className="hint">
               {checked && !hasChanged
                 ? '整目录预检通过。确认时还会再次检查内部结构。'
                 : '允许一次性检查内部名称和元数据。发现工程、软件、链接或受保护项时会停止，绝不拆开文件夹。'}
             </p>
-          ) : item.insight.mediaFolder ? (
+          ) : current.insight.mediaFolder ? (
             <p className="hint">音乐和照片的标签只用于本次建议，不会新增自动归档权限。</p>
           ) : (
             <button className="add-link" onClick={example}>
               <Library size={16} />
-              {item.insight.bundle
-                ? `沿用「${item.insight.bundle}」这组文件的整理方式`
+              {current.insight.bundle
+                ? `沿用「${current.insight.bundle}」这组文件的整理方式`
                 : '依据这份文件设置以后怎么归组'}
             </button>
           )}
@@ -724,21 +727,20 @@ function ItemDetail({
             返回
           </button>
           {editable &&
-            (hasChanged || (!checked && (item.directory || !canSelect(item))) ? (
+            (hasChanged || (!checked && (current.directory || !canSelect(current))) ? (
               <button className="primary" onClick={check}>
-                {item.directory ? '允许检查此文件夹' : '检查新去向'}
+                {current.directory ? '允许检查此文件夹' : '检查新去向'}
                 <ArrowRight size={16} />
               </button>
             ) : (
               <button
                 className="primary"
                 onClick={() => {
-                  if (checked && !item.directory) customized(checked)
                   close()
-                  approve([submit], item.directory, after)
+                  approve([submit], current.directory, after)
                 }}
               >
-                {item.directory ? '确认整夹移动' : '仅本次采用'}
+                {current.directory ? '确认整夹移动' : '仅本次采用'}
                 <Check size={16} />
               </button>
             ))}
@@ -779,15 +781,19 @@ export function ReviewPage({
     })
     if (ok && (action === 'stop' || action === 'dismiss')) await reload()
   }
+  const keepSelected = useRef<string[] | null>(null)
   const reload = async (limit = 0, opening = false) => {
     setActiveGroup('')
-    select(new Set())
+    if (!opening) {
+      keepSelected.current = items
+        .filter((i) => selected.has(i.id))
+        .map((i) => i.from)
+    }
     if (pending) {
       await task(limit ? '正在本机识别待核对文件' : '正在更新待核对文件', async () => {
         await call('refresh_inbox', { limit })
         await refresh()
-        select(new Set())
-        setPage(0)
+        if (opening) setPage(0)
       })
       return
     }
@@ -815,8 +821,7 @@ export function ReviewPage({
       },
       (result) => {
         setScan(result)
-        select(new Set())
-        setPage(0)
+        if (opening) setPage(0)
       },
     )
   }
@@ -857,6 +862,18 @@ export function ReviewPage({
     )
   }
   const items = pending ? s.inbox : (scan?.items ?? [])
+  // After a whole-list refresh (scan / refresh_inbox), re-select the same
+  // file identities under their new plan ids so the selection is preserved.
+  useEffect(() => {
+    const paths = keepSelected.current
+    if (!paths) return
+    keepSelected.current = null
+    if (!paths.length) {
+      select(new Set())
+      return
+    }
+    select(new Set(items.filter((i) => paths.includes(i.from) && canSelect(i)).map((i) => i.id)))
+  }, [items])
   const matches = useMemo(
     () =>
       items.filter((i) => {
@@ -918,6 +935,10 @@ export function ReviewPage({
     setActiveGroup('')
     select(new Set())
   }, [filter, query])
+  useEffect(() => {
+    const max = Math.max(0, Math.ceil(rows.length / 60) - 1)
+    if (page > max) setPage(max)
+  }, [rows.length, page])
   useEffect(() => {
     list.current?.scrollTo(0, 0)
   }, [page, filter, query])
@@ -1245,7 +1266,15 @@ export function ReviewPage({
           s={s}
           close={() => show(null)}
           after={after}
-          customized={() => {}}
+          customized={(previousId, p) => {
+            if (pending) {
+              void refresh()
+            } else {
+              setScan((prev) =>
+                prev ? { ...prev, items: prev.items.map((i) => (i.id === previousId ? p : i)) } : prev,
+              )
+            }
+          }}
           task={task}
           teach={teach}
           approve={approve}
