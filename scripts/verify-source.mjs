@@ -24,4 +24,13 @@ const models = {
 for (const [name, sha256] of Object.entries(models)) {
   assert.equal(createHash('sha256').update(read('src-tauri/models/' + name)).digest('hex'), sha256, name)
 }
+const pack = 'Sift-GLM-OCR-' + app.version + '-Q8-CPU.zip'
+const installer = read('src-tauri/src/model_install.rs').toString()
+const checksums = read('docs/releases/' + app.version + '/SHA256SUMS.txt').toString()
+const entry = checksums.split(/\r?\n/).find((line) => line.endsWith('  ' + pack))
+assert.ok(entry && /^[a-f0-9]{64}  /.test(entry), 'Missing optional model release checksum')
+assert.ok(installer.includes('const SHA: &str = "' + entry.slice(0, 64) + '";'), 'Model installer and release checksums differ')
+for (const prefix of ['/feng-qiao/sift/-/releases/download/', '/zep4yrs/sift/releases/download/']) {
+  assert.ok(installer.includes(prefix + 'v' + app.version + '/' + pack), 'Stale model mirror')
+}
 console.log('Sift', app.version, '· GPL-3.0-only · bundled model checks passed')

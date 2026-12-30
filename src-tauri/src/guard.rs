@@ -18,7 +18,7 @@ use windows_sys::Win32::{Foundation::FILETIME, Storage::FileSystem::*};
 fn time(t: FILETIME) -> u64 {
     ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64
 }
-fn info(f: &File) -> Result<Stamp> {
+pub(crate) fn info(f: &File) -> Result<Stamp> {
     let mut i: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut i) } == 0 {
         return Err(io::Error::last_os_error().into());

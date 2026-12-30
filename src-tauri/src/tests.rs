@@ -1624,7 +1624,7 @@ fn blue_cover_without_a_title_is_a_search_hint_only() {
     }
     bmp[26] = 1;
     bmp[28] = 24;
-    for pixel in bmp[54..].chunks_exact_mut(3) {
+    for pixel in bmp[54..].as_chunks_mut::<3>().0 {
         pixel.copy_from_slice(&[218, 95, 17]);
     }
     let reading = crate::reader::decode("bmp", &bmp).unwrap();

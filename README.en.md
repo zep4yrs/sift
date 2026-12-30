@@ -30,9 +30,9 @@ For personal folders, complete the six setup steps and review the read-only dry 
 
 ## Local recognition
 
-The standard build compares Windows OCR with PP-OCRv6 Tiny and uses a small BGE model for Chinese topic suggestions. Lite uses Windows OCR and lightweight matching. The optional GLM-OCR CPU pack is a separate download. Extract it and choose the Sift-GLM-OCR folder in settings, then request a second reading of a specific page. This never authorizes a move.
+The standard build compares Windows OCR with PP-OCRv6 Tiny and uses a small BGE model for Chinese topic suggestions. Lite uses Windows OCR and lightweight matching. For an optional second reading, open **设置 → 自动整理 → GLM-OCR 标题复核** or use **安装 GLM-OCR** in the details of an eligible image or PDF. Select **下载并安装** to fetch the 1.38 GB CPU pack. Allow about 3 GB of free space during installation. You can choose CNB or GitHub, pause and resume, import an official 1.0.0 or 0.1.1 ZIP, or select an existing Sift-GLM-OCR directory. Sift checks the archive's SHA-256 and verifies 22 runtime files against the embedded BLAKE3 manifest. The model loads on request. Its reading never authorizes a move. [See the installer and source links](docs/screens/58-model-installer.png).
 
-Content reading is optional. There is no cloud inference or automatic model download. Settings, filenames and history stay on your machine. Use synthetic examples when reporting a problem.
+Content reading is optional. There is no cloud inference or automatic model download. The installer contacts the selected release host and its download network only on request. Source links open in your browser. Settings, filenames and history stay on your machine. Use synthetic examples when reporting a problem.
 
 ## Build and license
 

@@ -2,7 +2,13 @@
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sift::{engine::Engine, guard, lab, model::*, reader};
+use sift::{
+    engine::Engine,
+    guard, lab,
+    model::*,
+    model_install::{self, Installer, Source},
+    reader,
+};
 use std::{
     collections::HashSet,
     os::windows::process::CommandExt,
@@ -36,6 +42,7 @@ impl Session {
         session
     }
     fn refresh(&mut self) {
+        self.engine.managed_vision = Some(model_install::destination(&self.data));
         self.allowed.clear();
         for p in &self.engine.places {
             if p.available {
@@ -80,11 +87,39 @@ impl Session {
 }
 #[derive(Clone)]
 struct Controls {
+    models: Arc<Installer>,
+    home: Arc<PathBuf>,
     session: Arc<Mutex<Session>>,
     signals: Arc<Mutex<(Arc<AtomicBool>, Arc<AtomicBool>)>>,
     hide: Arc<AtomicBool>,
 }
 impl Controls {
+    fn current_model(&self) -> Result<PathBuf> {
+        self.session
+            .lock()
+            .map_err(|_| anyhow::anyhow!("本地会话不可用"))?
+            .engine
+            .vision_dir()?
+            .context("未找到本地增强包")
+    }
+    fn quit(&self, app: &AppHandle) {
+        self.interrupt(true);
+        self.models.pause();
+        if !self.models.status().busy {
+            app.exit(0);
+            return;
+        }
+        // Let the worker release files and remove its own staging area. The
+        // request runs outside the UI thread. WinHTTP has finite read timeouts.
+        let models = self.models.clone();
+        let app = app.clone();
+        std::thread::spawn(move || {
+            while models.status().busy {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            app.exit(0);
+        });
+    }
     fn sync(&self, engine: &Engine) {
         if let Ok(mut s) = self.signals.lock() {
             *s = (engine.stop.clone(), engine.cancel.clone())
@@ -109,7 +144,16 @@ enum Op {
     State,
     Notices,
     Pick,
-    PickVision,
+    InstallVision {
+        source: Source,
+    },
+    VisionProgress,
+    OpenVisionFolder,
+    PauseVision,
+    ClearVisionCache,
+    VisionLink {
+        link: ModelLink,
+    },
     DeepReview {
         id: String,
     },
@@ -244,6 +288,44 @@ fn batch_emitter(app: &AppHandle) -> impl FnMut(BatchProgress) + '_ {
         }
     }
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ModelLink {
+    Upstream,
+    Weights,
+    Quantized,
+    Runtime,
+    Sift,
+}
+impl ModelLink {
+    fn url(&self) -> &'static str {
+        match self {
+            Self::Upstream => "https://github.com/zai-org/GLM-OCR",
+            Self::Weights => "https://huggingface.co/zai-org/GLM-OCR",
+            Self::Quantized => "https://huggingface.co/ggml-org/GLM-OCR-GGUF/tree/65a42de1148dbed2297e922b5dbc7d9b70c36578",
+            Self::Runtime => "https://github.com/ggml-org/llama.cpp/tree/b13793",
+            Self::Sift => "https://github.com/zep4yrs/sift/blob/v1.0.0/scripts/vision.cpp",
+        }
+    }
+}
+fn pick_model(source: Source) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("SIFT_TEST_HOME").is_some() && source == Source::Local {
+        if let Some(path) = std::env::var_os("SIFT_TEST_MODEL_ZIP") {
+            return Some(path.into());
+        }
+    }
+    if source == Source::Local {
+        rfd::FileDialog::new()
+            .set_title("导入拾序 GLM-OCR 增强包")
+            .add_filter("ZIP 压缩包", &["zip"])
+            .pick_file()
+    } else {
+        rfd::FileDialog::new()
+            .set_title("选择完整的 Sift-GLM-OCR 增强包目录")
+            .pick_folder()
+    }
+}
 fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
     match &req {
         Op::Cancel => {
@@ -252,27 +334,56 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
         }
         Op::Pause { paused: true } => ctl.interrupt(true),
         Op::Exit => {
-            ctl.interrupt(true);
-            app.exit(0);
+            ctl.quit(app);
             return Ok(Value::Null);
         }
         Op::Recycle => {
             explorer(Path::new("shell:RecycleBinFolder"), false)?;
             return Ok(Value::Null);
         }
-        Op::PickVision => {
-            let dir = rfd::FileDialog::new()
-                .set_title("选择完整的 Sift-GLM-OCR 增强包目录")
-                .pick_folder();
-            if let Some(path) = dir {
-                let mut s = ctl
-                    .session
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
-                s.engine.set_vision(&path)?;
-                return Ok(json!(true));
-            }
-            return Ok(json!(false));
+        Op::OpenVisionFolder => {
+            let path = ctl.current_model()?;
+            let _dirs = guard::HeldDirs::lock(&guard::folders(&path, false)?.0)?;
+            explorer(&path, false)?;
+            return Ok(Value::Null);
+        }
+        Op::VisionProgress => return Ok(json!(ctl.models.status())),
+        Op::PauseVision => {
+            ctl.models.pause();
+            return Ok(json!(ctl.models.status()));
+        }
+        Op::ClearVisionCache => {
+            ctl.models.clear(&ctl.home)?;
+            return Ok(json!(ctl.models.status()));
+        }
+        Op::VisionLink { link } => {
+            explorer(Path::new(link.url()), false)?;
+            return Ok(Value::Null);
+        }
+        Op::InstallVision { source } => {
+            let choice = if *source == Source::Current {
+                Some(ctl.current_model()?)
+            } else if matches!(source, Source::Local | Source::Folder) {
+                let Some(path) = pick_model(*source) else {
+                    return Ok(json!(false));
+                };
+                Some(path)
+            } else {
+                None
+            };
+            // Long downloads, extraction and verification never hold the organizer lock.
+            ctl.models
+                .install(&ctl.home, *source, choice.as_deref(), |verified| {
+                    let mut s = ctl
+                        .session
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
+                    s.engine.db.set("vision", &verified)?;
+                    s.engine.revision += 1;
+                    Ok(())
+                })?;
+            let _ = app.emit("sift-change", ());
+            return Ok(json!(ctl.models.status().phase_ready()));
         }
         Op::Pick => {
             let path = rfd::FileDialog::new()
@@ -416,7 +527,16 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
                 app.autolaunch().disable()?
             }
         }
-        Op::Exit | Op::Recycle | Op::Cancel | Op::Pick | Op::PickVision => unreachable!(),
+        Op::Exit
+        | Op::Recycle
+        | Op::Cancel
+        | Op::Pick
+        | Op::InstallVision { .. }
+        | Op::VisionProgress
+        | Op::OpenVisionFolder
+        | Op::PauseVision
+        | Op::ClearVisionCache
+        | Op::VisionLink { .. } => unreachable!(),
     }
     ctl.sync(&s.engine);
     Ok(Value::Null)
@@ -462,10 +582,7 @@ fn tray(app: &AppHandle, ctl: Controls) -> Result<()> {
         .on_menu_event(move |app, event| {
             let ctl = ctl.clone();
             match event.id.as_ref() {
-                "quit" => {
-                    ctl.interrupt(true);
-                    app.exit(0)
-                }
+                "quit" => ctl.quit(app),
                 "open" => go_home(app),
                 "pause" | "recent" => {
                     let app = app.clone();
@@ -535,6 +652,9 @@ fn run() -> Result<()> {
                     if c.hide.load(Ordering::Acquire) {
                         api.prevent_close();
                         let _ = w.hide();
+                    } else if c.models.status().busy {
+                        api.prevent_close();
+                        c.quit(w.app_handle());
                     } else {
                         c.interrupt(true);
                     }
@@ -552,6 +672,8 @@ fn run() -> Result<()> {
             let hide = engine.active.as_ref().is_some_and(|a| a.config.tray);
             let minimized = hide && std::env::args_os().any(|s| s == "--background");
             let ctl = Controls {
+                models: Arc::new(Installer::new(&data)),
+                home: Arc::new(data.clone()),
                 signals: Arc::new(Mutex::new((engine.stop.clone(), engine.cancel.clone()))),
                 session: Arc::new(Mutex::new(Session::new(engine, data))),
                 hide: Arc::new(AtomicBool::new(hide)),

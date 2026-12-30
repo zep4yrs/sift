@@ -137,7 +137,7 @@ fn cover_tone(decoder: &BitmapDecoder) -> Result<String> {
         .DetachPixelData()?;
     let mut bins = [0usize; 12];
     let mut n = 0usize;
-    for pixel in pixels.chunks_exact(4) {
+    for pixel in pixels.as_chunks::<4>().0 {
         if pixel[3] < 96 {
             continue;
         }

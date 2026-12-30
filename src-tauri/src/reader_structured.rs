@@ -18,7 +18,7 @@ fn literal(r: &BytesRef<'_>) -> Result<char> {
     if let Some(c) = r.resolve_char_ref()? {
         return Ok(c);
     }
-    Ok(match r.as_ref() {
+    Ok(match &**r {
         b"amp" => '&',
         b"lt" => '<',
         b"gt" => '>',

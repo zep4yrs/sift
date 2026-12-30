@@ -6,6 +6,7 @@ mod media;
 #[cfg(any(feature = "semantic", feature = "paddle"))]
 mod ml;
 pub mod model;
+pub mod model_install;
 #[cfg(feature = "paddle")]
 mod paddle;
 mod project_memory;

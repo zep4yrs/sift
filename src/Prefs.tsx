@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ModelInstaller } from './ModelInstaller'
 import { Habits } from './Habits'
 import { version } from '../package.json'
 import {
@@ -44,14 +45,7 @@ export function Prefs({
   const [notices, showNotices] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const c = s.config
-  const pickVision = () =>
-    task('正在核验 GLM-OCR 模型包', async () => {
-      const picked = await call<boolean>('pick_vision')
-      if (picked) {
-        await refresh()
-        notify('GLM-OCR 增强包已核验，可在文件详情中使用')
-      }
-    })
+  const [installModel, showModel] = useState(false)
   const pause = () =>
     task('', async () => {
       await call('pause', { paused: !s.paused })
@@ -206,18 +200,21 @@ export function Prefs({
                   清除索引
                 </button>
               </div>
-              <button className="setting-row" onClick={pickVision}>
-                <FolderOpen />
+              <button className="setting-row" onClick={() => showModel(true)}>
+                <ScanText />
                 <span className="info-lines">
-                  <strong>GLM-OCR 标题复核 · {s.vision ? '已找到增强包' : '选择本地增强包'}</strong>
+                  <strong>GLM-OCR 标题复核 · {s.vision ? '已就绪' : '安装增强包'}</strong>
                   <small>
                     {s.vision
-                      ? '在 PDF 或图片详情中按需复核，只读首页上部。每次使用前校验模型包。'
-                      : '选择 Sift-GLM-OCR 目录，约 1.5 GB。只在你点复核时用 CPU 加载。'}
+                      ? '在 PDF 或图片详情里按需复核。点击管理模型和来源。'
+                      : '在拾序内下载并校验，也可导入本地 ZIP。约 1.38 GB，仅在复核时加载。'}
                   </small>
                 </span>
                 <ChevronRight />
               </button>
+              {installModel && (
+                <ModelInstaller installed={s.vision} close={() => showModel(false)} notify={notify} />
+              )}
               <button className="setting-row" onClick={() => setup(4)}>
                 <FolderTree />
                 <span className="info-lines">

@@ -73,7 +73,9 @@ fn id3_string(frame: &[u8]) -> Option<String> {
                 return None;
             }
             let chars: Vec<u16> = raw
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| {
                     if le {
                         u16::from_le_bytes([b[0], b[1]])
@@ -195,7 +197,7 @@ fn captured(tiff: &[u8]) -> Option<(String, String, String)> {
         if n > 512 {
             return None;
         }
-        for entry in dir.get(2..)?.chunks_exact(12).take(n) {
+        for entry in dir.get(2..)?.as_chunks::<12>().0.iter().take(n) {
             if u16at(entry)? == tag
                 && u16at(&entry[2..])? == expected_type
                 && u32at(&entry[4..])? == count

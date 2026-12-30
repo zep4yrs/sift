@@ -52,7 +52,18 @@ def run(case):
     with tempfile.TemporaryDirectory(prefix="SiftUX-",ignore_cleanup_errors=True) as root, sync_playwright() as pw:
         if case in ('ai','full') and (ROOT/'.local/glm/assets/sift-vision.exe').is_file():
             os.environ["SIFT_TEST_VISION"]=str(ROOT/'.local/glm/assets')
-        root=Path(root);proc,browser,p=open_test(root,pw.chromium)
+        root=Path(root)
+        if case in ("installer","installer_error","installer_live"):
+            os.environ.pop("SIFT_TEST_VISION",None)
+            source=Path(os.environ.get("SIFT_MODEL_ZIP",ROOT/".local"/"publish-1.0.0"/"Sift-GLM-OCR-1.0.0-Q8-CPU.zip"))
+            if case=="installer_error":
+                source=root/"bad.zip";source.write_bytes(b"untrusted ZIP")
+                cache=root/"profile"/"models"/"Sift-GLM-OCR-1.0.0-Q8-CPU.zip.part"
+                cache.parent.mkdir(parents=True);cache.write_bytes(b"paused")
+            if case!="installer_live":
+                assert source.is_file(),source
+                os.environ["SIFT_TEST_MODEL_ZIP"]=str(source.resolve())
+        proc,browser,p=open_test(root,pw.chromium)
         button=lambda name:p.get_by_role("button",name=name,exact=True)
         click=lambda name:button(name).first.click()
         try:
@@ -504,6 +515,74 @@ def exercise(p,root,click,button,case):
         capture(p,"47-projects")
         print("PASS recall",flush=True)
         return
+    if case in ("installer","installer_error","installer_live"):
+        click("设置")
+        entry=p.locator("button.setting-row").filter(has_text="GLM-OCR 标题复核")
+        entry.click()
+        panel=p.get_by_role("dialog",name="GLM-OCR 标题复核")
+        expect(panel).to_be_visible()
+        assert panel.locator(".model-source button").count()==5
+        click("GitHub")
+        expect(panel).to_contain_text("只从 GitHub")
+        click("CNB")
+        expect(panel).to_contain_text("只从 CNB")
+        click("自动选择")
+        if case=="installer_error":
+            expect(button("继续下载并安装")).to_be_visible()
+            click("清除下载缓存")
+            expect(button("下载并安装")).to_be_enabled()
+            click("导入本地 ZIP")
+            expect(panel.get_by_role("alert")).to_contain_text("请选择完整的拾序")
+            assert (root/"bad.zip").read_bytes()==b"untrusted ZIP"
+            assert list((root/"profile"/"models").iterdir())==[]
+            capture(p,"62-install-error")
+            print("PASS installer_error",flush=True)
+            return
+        expect(button("下载并安装")).to_be_enabled()
+        capture(p,"58-model-installer")
+        assert not (root/"profile"/"models").exists()
+        click("关闭对话框")
+        click("返回圆环")
+        click("存量预览")
+        expect(button("核对 005.pdf")).to_be_visible(timeout=12000)
+        click("核对 005.pdf")
+        click("安装 GLM-OCR")
+        expect(panel).to_be_visible()
+        if case=="installer_live":
+            click("下载并安装")
+            expect(button("暂停下载")).to_be_visible(timeout=90000)
+            capture(p,"63-download")
+            click("暂停下载")
+            expect(button("继续下载并安装")).to_be_visible(timeout=45000)
+            click("继续下载并安装")
+        else:
+            click("导入本地 ZIP")
+            expect(panel).to_contain_text("正在校验压缩包",timeout=15000)
+            click("停止安装")
+            expect(panel).to_contain_text("安装已暂停",timeout=12000)
+            assert list((root/"profile"/"models").iterdir())==[]
+            click("导入本地 ZIP")
+            expect(panel).to_contain_text("正在校验压缩包",timeout=15000)
+        capture(p,"59-model-progress",1200)
+        panel.get_by_role("button",name="关闭对话框").click()
+        expect(button("安装 GLM-OCR")).to_be_visible()
+        click("安装 GLM-OCR")
+        expect(panel.get_by_text("本机增强包已就绪")).to_be_visible(timeout=2400000 if case=="installer_live" else 320000)
+        model=root/"profile"/"models"/"GLM-OCR-Q8-0aa273e9"
+        assert len(list(model.iterdir()))==28 and (model/"sift-vision.exe").is_file()
+        assert len(list(model.parent.iterdir()))==1
+        capture(p,"60-model-installed")
+        click("检查完整性")
+        expect(panel).to_contain_text("已确认模型权重与推理程序完整",timeout=45000)
+        click("完成")
+        expect(button("GLM-OCR 复核")).to_be_visible()
+        click("GLM-OCR 复核")
+        expect(p.locator("dialog").get_by_text("GLM-OCR · 首页上部",exact=False)).to_be_visible(timeout=95000)
+        expect(p.locator('dialog .field input')).to_have_value("高等代数期末模拟试卷_E卷.pdf")
+        assert (lab/"下载"/"005.pdf").read_bytes()==(ROOT/"src-tauri/fixtures/advanced.pdf").read_bytes()
+        capture(p,"61-installed-review")
+        print("PASS",case,flush=True)
+        return
     if case=="ai":
         click("存量预览")
         expect(button("核对 005.pdf")).to_be_visible(timeout=12000)
@@ -612,5 +691,5 @@ def exercise(p,root,click,button,case):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","onboarding","compact","misgroup","background","recall","twins","many","habits","media"],default="full")
+    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live"],default="full")
     args=parser.parse_args();run(args.case)

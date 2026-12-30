@@ -66,6 +66,7 @@ struct Analysis<'a> {
 }
 
 pub struct Engine {
+    pub managed_vision: Option<PathBuf>,
     pub db: Store,
     pub active: Option<Active>,
     pub paused: bool,
@@ -115,6 +116,7 @@ impl Engine {
             HashMap::new()
         };
         let mut app = Self {
+            managed_vision: None,
             db,
             active,
             paused,
@@ -1578,6 +1580,12 @@ impl Engine {
         Ok(self
             .db
             .get::<PathBuf>("vision")?
+            .filter(|p| p.join("sift-vision.exe").is_file())
+            .or_else(|| {
+                self.managed_vision
+                    .clone()
+                    .filter(|p| p.join("sift-vision.exe").is_file())
+            })
             .or_else(crate::vision::autodetect))
     }
     pub fn set_vision(&mut self, dir: &Path) -> Result<()> {

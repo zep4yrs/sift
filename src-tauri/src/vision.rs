@@ -22,7 +22,7 @@ use windows::{
     Storage::Streams::{Buffer, DataReader, InMemoryRandomAccessStream},
 };
 
-const MANIFEST: &str = include_str!("../models/vision-b3.tsv");
+pub(crate) const MANIFEST: &str = include_str!("../models/vision-b3.tsv");
 const NAME: &str = "sift-vision.exe";
 const MAX_FRAME: u64 = 1400 * 1400 * 3 + 8;
 pub fn autodetect() -> Option<PathBuf> {

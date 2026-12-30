@@ -1,4 +1,5 @@
 import { DossierBrowser } from './Batch'
+import { ModelInstaller } from './ModelInstaller'
 import { ReviewTools } from './ReviewTools'
 import { collectionKey, compileQuery, relatedVersions } from './library'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -485,6 +486,7 @@ function ItemDetail({
   approve,
   after,
   peers,
+  notify,
   deep,
 }: {
   item: Item
@@ -509,8 +511,8 @@ function ItemDetail({
   )
   const [name, setName] = useState(item.to ? basename(item.to) : item.name)
   const [checked, setChecked] = useState<Item | null>(null)
+  const [installModel, showModel] = useState(false)
   const canRead =
-    s.vision &&
     s.config.mode !== 'rules' &&
     s.config.readContent &&
     item.size > 0 &&
@@ -612,7 +614,20 @@ function ItemDetail({
           </>
         )}
       </dl>
-      {canRead && !item.insight.origin.includes('GLM-OCR') && (
+      {canRead && !s.vision && (
+        <div className="deep-choice">
+          <div>
+            <b>标题看不清？</b>
+            <small>可选本机视觉复核，支持图片和扫描版 PDF。</small>
+          </div>
+          <button className="secondary" onClick={() => showModel(true)}>
+            <ScanText size={16} />
+            安装 GLM-OCR
+          </button>
+        </div>
+      )}
+      {installModel && <ModelInstaller installed={s.vision} close={() => showModel(false)} notify={notify} />}
+      {canRead && s.vision && !item.insight.origin.includes('GLM-OCR') && (
         <div className="deep-choice">
           <div>
             <b>标题看不清？</b>

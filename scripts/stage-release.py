@@ -97,6 +97,11 @@ def stage():
         shutil.copyfile(source, target)
         require(checksum(target) == checksum(source), f"Copy failed for {name}")
     model()
+    # The application pins the exact release archive. Changing its timestamps
+    # changes its digest, even when every extracted file is identical.
+    installer = (ROOT / "src-tauri/src/model_install.rs").read_text("utf-8")
+    require(f'const SHA: &str = "{checksum(MODEL)}";' in installer, "Update the model pin and rebuild both editions before publication")
+    require(f"const LENGTH: u64 = {MODEL.stat().st_size:_};" in installer, "Model archive length differs from the installer")
     paths = [OUT / name for name in sources] + [MODEL]
     require(set(OUT.iterdir()) - {OUT / "SHA256SUMS.txt"} == set(paths), "Unexpected staged files")
     manifest = "".join(f"{checksum(p)}  {p.name}\n" for p in paths).encode("ascii")
