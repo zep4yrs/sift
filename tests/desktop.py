@@ -1,61 +1,85 @@
 """Operate a debug Tauri process with its own disposable profile and local WebView2 session."""
 from __future__ import annotations
-import argparse, base64, os, re, struct, subprocess, tempfile, time, socket, json, sys, traceback, urllib.request, sqlite3, hashlib, shutil
+import argparse, base64, os, re, struct, subprocess, tempfile, time, json, sys, traceback, sqlite3, hashlib, shutil
 sys.stdout.reconfigure(encoding="utf-8",errors="replace")
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 ROOT=Path(__file__).resolve().parent.parent
 OUT=ROOT/".test-output"
 OUT.mkdir(exist_ok=True)
+def webview_endpoint(webview):
+    """Use only the browser launched in this disposable WebView2 directory."""
+    for marker in (webview / "EBWebView" / "DevToolsActivePort", webview / "DevToolsActivePort"):
+        try:
+            lines = marker.read_text(encoding="ascii").splitlines()
+        except (FileNotFoundError, PermissionError):
+            continue
+        if len(lines) < 2:
+            continue  # Browser is still writing its endpoint.
+        port, path = lines[:2]
+        if (not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) < 65536 or
+                not re.fullmatch(r"/devtools/browser/[0-9a-fA-F-]+", path)):
+            raise RuntimeError("Invalid endpoint in the isolated WebView2 directory")
+        return f"ws://127.0.0.1:{port}{path}"
+    return None
+
+
 def open_test(root, chrome):
-    exe=ROOT/"src-tauri"/"target"/"debug"/"sift.exe"
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1",0)); port=sock.getsockname()[1]
-    url=f"http://127.0.0.1:{port}"
-    env=dict(os.environ,SIFT_TEST_HOME=str(root/"profile"), WEBVIEW2_USER_DATA_FOLDER=str(root/"webview"),
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1 --no-first-run --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows")
-    with (OUT/"desktop-stderr.log").open("wb") as errors:
-        proc=subprocess.Popen([str(exe)],cwd=str(ROOT),env=env,creationflags=subprocess.CREATE_NO_WINDOW,
-                              stdout=subprocess.DEVNULL,stderr=errors)
-    local=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    deadline=time.monotonic()+45
-    state="debug port not ready"
+    exe = ROOT / "src-tauri" / "target" / "debug" / "sift.exe"
+    # Keep the Sift profile for restart tests, but never reuse an old browser endpoint.
+    webview = Path(tempfile.mkdtemp(prefix="webview-", dir=root))
+    env = dict(os.environ, SIFT_TEST_HOME=str(root / "profile"), WEBVIEW2_USER_DATA_FOLDER=str(webview),
+               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=(
+                   "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 --no-first-run "
+                   "--disable-background-timer-throttling --disable-renderer-backgrounding "
+                   "--disable-backgrounding-occluded-windows"))
+    with (OUT / "desktop-stderr.log").open("wb") as errors:
+        proc = subprocess.Popen([str(exe)], cwd=str(ROOT), env=env, creationflags=subprocess.CREATE_NO_WINDOW,
+                                stdout=subprocess.DEVNULL, stderr=errors)
+    deadline = time.monotonic() + 45
     try:
-        while time.monotonic()<deadline:
+        while True:
             if proc.poll() is not None:
-                raise RuntimeError(f"Isolated desktop exited during startup (code {proc.returncode}). See desktop-stderr.log.")
-            try:
-                with local.open(url+"/json/list",timeout=.65) as response:
-                    views=json.load(response)
-                    if any("tauri.localhost" in t.get("url","") or t.get("url","").startswith("tauri://") for t in views):break
-                    state="target types: "+repr([t.get("type") for t in views])
-            except (OSError, ValueError) as exc:
-                state=type(exc).__name__+" "+str(exc)[:140]
-            time.sleep(.125)
-        else:
-            raise TimeoutError(f"No Sift debug WebView2 target after 45 s ({state}, "
-                               f"isolated profile created={(root/'profile').exists()}, "
-                               f"browser data created={(root/'webview').exists()})")
-        browser=chrome.connect_over_cdp(url,timeout=10000)
-        for _ in range(240):
-            pages=[p for ctx in browser.contexts for p in ctx.pages if "tauri.localhost" in p.url or p.url.startswith("tauri://")]
-            if pages: break
-            browser.new_browser_cdp_session().send("Browser.getVersion")
-            time.sleep(.08)
-        if not pages:raise RuntimeError("No matching desktop page after connection")
-        page=pages[0]
+                raise RuntimeError(f"Isolated desktop exited during startup (code {proc.returncode}).")
+            endpoint = webview_endpoint(webview)
+            if endpoint:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"WebView2 did not publish its test endpoint in 45 s "
+                                   f"(Sift profile created={(root/'profile').exists()}, "
+                                   f"WebView2 started={(webview/'EBWebView').exists()})")
+            time.sleep(.1)
+        browser = chrome.connect_over_cdp(endpoint, timeout=15000)
+        # New pages may start at about:blank. Keep dispatching browser events during navigation.
+        session = browser.new_browser_cdp_session()
+        try:
+            deadline = time.monotonic() + 20
+            while True:
+                pages = [p for ctx in browser.contexts for p in ctx.pages
+                         if p.url.startswith(("http://tauri.localhost/", "https://tauri.localhost/", "tauri://localhost/"))]
+                if pages:
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("WebView2 started but the Sift page did not load in 20 s")
+                session.send("Browser.getVersion")
+                time.sleep(.08)
+        finally:
+            session.detach()
+        page = pages[0]
         page.on('pageerror',lambda e:print('PAGE ERROR',e.stack,flush=True))
         page.on('console',lambda m:print(m.type,m.text[:400],flush=True) if m.type=='error' else None)
         page.set_default_timeout(13000)
         page.wait_for_load_state("networkidle")
-        return proc,browser,page
+        return proc, browser, page
     except Exception:
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=5)
-        if os.environ.get("GITHUB_ACTIONS")=="true":
-            print((OUT/"desktop-stderr.log").read_text(errors="replace")[-1500:], flush=True)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            tail = (OUT / "desktop-stderr.log").read_text(errors="replace")[-1500:]
+            print(re.sub(r"wss?://[^\s]+", "[test endpoint]", tail), flush=True)
         raise
+
 
 def capture(p,name,delay=500):
     p.wait_for_timeout(delay)
