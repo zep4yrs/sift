@@ -16,7 +16,7 @@ import {
   labels,
   type AppProps,
 } from './ui'
-import { call, modeNames, readable, type Config } from './api'
+import { call, errText, modeNames, readable, type Config } from './api'
 import {
   ChevronRight,
   FolderOpen,
@@ -40,16 +40,29 @@ export function Prefs({
   refresh,
   notify,
   leave,
-}: { setup: (step?: number, config?: Config) => void; leave: () => void } & AppProps) {
-  const [tab, change] = useState<'main' | 'paths' | 'protection' | 'misc'>('main')
+  initialTab,
+}: {
+  setup: (step?: number, config?: Config) => void
+  leave: () => void
+  initialTab?: string
+} & AppProps) {
+  const [tab, change] = useState<'main' | 'paths' | 'protection' | 'misc'>(
+    initialTab === 'paths' || initialTab === 'protection' || initialTab === 'misc' ? initialTab : 'main',
+  )
+  const auto = s.autoSort
   const [notices, showNotices] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const c = s.config
   const [installModel, showModel] = useState(false)
   const pause = () =>
     task('', async () => {
-      await call('pause', { paused: !s.paused })
-      await refresh()
+      try {
+        await call('pause', { paused: !s.paused })
+        await refresh()
+      } catch (e) {
+        await refresh().catch(() => {})
+        notify(errText(e))
+      }
     })
   const startup = (enabled: boolean) =>
     task(
@@ -118,6 +131,32 @@ export function Prefs({
           )}
           {tab === 'main' && (
             <>
+              {auto && (
+                <div className="auto-summary">
+                  <div className="section-label">哪些文件允许自动整理</div>
+                  <p className="auto-scope-summary">{auto.scope.summary}</p>
+                  {auto.halt && (
+                    <p className="auto-halt">
+                      停止原因：{auto.halt.reason}
+                    </p>
+                  )}
+                  {auto.scope.sources.map((src) => (
+                    <div className="auto-source-row" key={src.path}>
+                      <i className={'led ' + (!src.watching ? 'disabled' : '')} />
+                      <strong>{src.name}</strong>
+                      <span>{src.watching ? '正在监听' : src.reason || '未监听'}</span>
+                    </div>
+                  ))}
+                  <p className="small-note">
+                    自动移动：
+                    {auto.scope.autoKinds.length
+                      ? auto.scope.autoKinds.map((k) => labels[k]).join('、')
+                      : '没有开启的类型'}
+                    {auto.scope.topics.length ? ` · ${auto.scope.topics.length} 条归组样例` : ''} ·
+                    下载完成后等待 {auto.scope.graceSecs} 秒并复查文件、目标和权限。
+                  </p>
+                </div>
+              )}
               <div className="switch-line">
                 <div>
                   <strong>{s.paused ? '后台整理已暂停' : '已启用 · ' + modeNames[c.mode]}</strong>

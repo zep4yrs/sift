@@ -9,6 +9,8 @@ use std::{
 
 pub struct Store {
     conn: Connection,
+    #[cfg(test)]
+    pub(crate) kv_log: std::cell::RefCell<Vec<(String, usize)>>,
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -25,7 +27,11 @@ impl Store {
           CREATE TABLE IF NOT EXISTS managed(path TEXT PRIMARY KEY, object TEXT NOT NULL, created TEXT NOT NULL, batch TEXT NOT NULL);")?;
         let integrity: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
         ensure!(integrity == "ok", "操作日志校验失败，暂停文件变更");
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            #[cfg(test)]
+            kv_log: std::cell::RefCell::new(Vec::new()),
+        })
     }
     pub fn get<T: DeserializeOwned>(&self, k: &str) -> Result<Option<T>> {
         let v: Option<String> = self
@@ -35,11 +41,24 @@ impl Store {
         v.map(|s| serde_json::from_str::<T>(&s).with_context(|| format!("本机配置 {k} 无法解析")))
             .transpose()
     }
+    #[cfg(test)]
+    fn log_kv(&self, k: &str, len: usize) {
+        self.kv_log.borrow_mut().push((k.to_string(), len));
+    }
+    #[cfg(test)]
+    pub(crate) fn kv_writes(&self, key: &str) -> (usize, usize) {
+        self.kv_log
+            .borrow()
+            .iter()
+            .filter(|(k, _)| k == key)
+            .fold((0, 0), |(n, bytes), (_, len)| (n + 1, bytes + len))
+    }
     pub fn set<T: Serialize>(&self, k: &str, v: &T) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO kv VALUES (?,?)",
-            params![k, serde_json::to_string(v)?],
-        )?;
+        let data = serde_json::to_string(v)?;
+        #[cfg(test)]
+        self.log_kv(k, data.len());
+        self.conn
+            .execute("INSERT OR REPLACE INTO kv VALUES (?,?)", params![k, data])?;
         Ok(())
     }
     pub fn clear(&self, k: &str) -> Result<()> {
@@ -52,6 +71,7 @@ impl Store {
         baseline: &HashMap<String, String>,
         inbox: &[(PathBuf, String)],
         paused: bool,
+        legacy: &HashMap<String, String>,
     ) -> Result<()> {
         let t = self.conn.transaction()?;
         t.execute("DELETE FROM kv WHERE k = 'draft'", [])?;
@@ -59,10 +79,14 @@ impl Store {
         // This also forgets data in locations removed from the source list.
         t.execute("DELETE FROM headings", [])?;
         t.execute("DELETE FROM archive_index", [])?;
+        let legacy_data = serde_json::to_string(legacy)?;
+        #[cfg(test)]
+        let legacy_len = legacy_data.len();
         for (name, data) in [
             ("baseline", serde_json::to_string(baseline)?),
             ("inbox", serde_json::to_string(inbox)?),
             ("paused", serde_json::to_string(&paused)?),
+            ("legacy", legacy_data),
         ] {
             t.execute(
                 "INSERT OR REPLACE INTO kv VALUES (?,?)",
@@ -74,6 +98,8 @@ impl Store {
             [serde_json::to_string(a)?],
         )?;
         t.commit()?;
+        #[cfg(test)]
+        self.log_kv("legacy", legacy_len);
         Ok(())
     }
     pub fn index_archive(&self, id: &str, i: &Insight) -> Result<()> {

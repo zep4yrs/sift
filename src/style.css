@@ -3115,3 +3115,215 @@ body {
     animation: none !important;
   }
 }
+.activity-zone.with-actions {
+  top: calc(var(--orbitY) + var(--diameter) * 0.52);
+}
+.auto-legacy-foot {
+  color: #ab680a;
+}
+.auto-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  animation: receipt 0.52s var(--ease) both;
+}
+.auto-zone .receipt {
+  animation: none;
+  gap: 4px;
+}
+.auto-zone .receipt-path {
+  flex-wrap: nowrap;
+  justify-content: center;
+  max-width: 100%;
+}
+.auto-zone .receipt-path > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auto-zone .receipt-path .auto-action {
+  flex: 0 0 auto;
+}
+.auto-zone .receipt-path .auto-action {
+  font-size: clamp(13px, min(1.6vh, 1.1vw), 16px);
+}
+.receipt-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.receipt-body:hover .receipt-path {
+  color: var(--blue);
+}
+.auto-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(12px, 1.3vw, 22px);
+  flex-wrap: wrap;
+}
+.auto-action {
+  font-size: clamp(13px, min(1.6vh, 1.1vw), 16px);
+  color: #555b6b;
+  gap: 4px;
+  white-space: nowrap;
+}
+.auto-action.accent {
+  color: var(--blue);
+  font-weight: 550;
+}
+.auto-items {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.auto-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  font-size: clamp(12px, min(1.45vh, 1vw), 13.5px);
+  color: #666d7a;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.auto-item-name {
+  color: #30333b;
+  font-weight: 550;
+  max-width: 32%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.auto-item-reason {
+  min-width: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.auto-item .auto-action {
+  font-size: inherit;
+  color: #555b6b;
+}
+.auto-more {
+  font-size: 12.5px;
+  color: #676b78;
+  gap: 4px;
+}
+.auto-legacy {
+  font-size: clamp(12px, min(1.45vh, 1vw), 13.5px);
+  color: #ab680a;
+  gap: 5px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.auto-legacy:hover {
+  color: var(--blue);
+}
+.foot-left {
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1.1vw, 20px);
+  min-width: 0;
+}
+.foot-left .subtle {
+  white-space: nowrap;
+}
+.auto-scope-btn {
+  min-width: 0;
+}
+.auto-scope-btn span {
+  max-width: 31vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auto-summary {
+  border-block: 1px solid var(--line);
+  padding: 12px 0 14px;
+  margin-bottom: 4px;
+}
+.auto-scope-summary {
+  font-size: 14px;
+  font-weight: 550;
+  color: #20232b;
+  margin-top: 8px;
+}
+.auto-halt {
+  background: #fff8e6;
+  color: #91461d;
+  border-radius: 11px;
+  padding: 9px 12px;
+  font-size: 13px;
+  margin-top: 8px;
+}
+.auto-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 5px 0;
+  color: #555b6b;
+}
+.auto-source-row strong {
+  font-weight: 550;
+  color: #30333b;
+}
+.auto-summary .small-note {
+  margin-top: 8px;
+}
+.scope-source {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  padding: 3px 0;
+}
+.scope-topic {
+  display: block;
+  font-size: 13px;
+  padding: 2px 0;
+}
+.scope-conditions {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.scope-conditions li {
+  margin: 2px 0;
+}
+@media (max-height: 700px) {
+  .activity-zone.with-actions {
+    top: calc(var(--orbitY) + var(--diameter) * 0.5);
+  }
+  .auto-zone {
+    gap: 2px;
+  }
+  .auto-item {
+    font-size: 12px;
+  }
+  .auto-action {
+    font-size: 12.5px;
+  }
+  .auto-legacy {
+    font-size: 12px;
+  }
+}
+
+/* Combined state: auto-sort receipt and guide card share the activity zone (#5 + #3). */
+.activity-zone.with-actions.has-guide {
+  top: calc(var(--orbitY) + var(--diameter) * 0.488);
+}
+@media (max-height: 700px) {
+  .activity-zone.with-actions.has-guide {
+    top: calc(var(--orbitY) + var(--diameter) * 0.47);
+  }
+}

@@ -483,7 +483,7 @@ export function Setup({
                 ))}
                 <div className="hintline">
                   <FolderOutput size={17} />
-                  开启自动移动后，确认下载完成的文件可按类型原名归档。跨盘只预览。
+                  开启自动移动后，确认下载完成的文件可按类型原名归档。直接复制来的文件不会自动移动，跨盘只预览。
                 </div>
               </>
             )}
@@ -509,7 +509,7 @@ export function Setup({
                 <div className="switch-line">
                   <div>
                     <strong>给刚下载的文件留些时间</strong>
-                    <p>到期后再次检查文件是否仍在使用。只有预览过的文件才会立即移动。</p>
+                    <p>到期后重新检查文件、目标和权限。直接复制或未检测到下载完成的文件只生成建议。</p>
                   </div>
                   <select
                     value={c.graceSecs}

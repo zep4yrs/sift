@@ -45,6 +45,7 @@ pub fn empty_item(path: &Path, s: &Stamp) -> Item {
         scope: "存量".into(),
         automatic: false,
         remaining: 0,
+        condition: None,
     }
 }
 type TargetChain = (Vec<Binding>, Vec<PathBuf>);
