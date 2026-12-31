@@ -1150,6 +1150,7 @@ impl Engine {
             };
             let object = rec.stamp.object.clone();
             let name = label(&rec.entry.source);
+            let record_id = rec.entry.id.clone();
             match archive::undo(&self.db, &a, rec, &mut checks) {
                 Ok(e) => {
                     self.baseline.insert(key(&e.source), object.clone());
@@ -1163,8 +1164,19 @@ impl Engine {
                     batches.insert(e.batch);
                 }
                 Err(e) => {
-                    report.issues.push(format!("{name} · {e}"));
+                    let reason = e.to_string();
+                    report.issues.push(format!("{name} · {reason}"));
                     if e.is::<archive::Interrupted>() || e.is::<rusqlite::Error>() {
+                        self.pause_after_interruption();
+                        report.stopped = ids.len() - processed - 1;
+                        break;
+                    }
+                    // The archive copy and original location are still intact;
+                    // keep the entry retryable and remember why this attempt failed.
+                    if let Err(save) = self.db.mark_undo_failure(&record_id, &reason, now()) {
+                        report
+                            .issues
+                            .push(format!("{name} · 未能记录撤销失败原因 · {save}"));
                         self.pause_after_interruption();
                         report.stopped = ids.len() - processed - 1;
                         break;

@@ -129,6 +129,14 @@ function SearchBox({
     </div>
   )
 }
+function undoAdvice(error: string) {
+  if (error.includes('原名被占用')) return '原位置已有同名文件。请先移开或改名占位文件，再重试撤销；两份文件不会被覆盖。'
+  if (error.includes('已被编辑') || error.includes('已被替换') || error.includes('内容已变化') || error.includes('已变化'))
+    return '归档后的文件内容已变化或已被替换。请先核对归档位置的内容，确认无误后再决定是否恢复。'
+  if (error.includes('需要读取授权')) return '核对文件内容需要开启本机内容读取权限。'
+  if (error.includes('配套文件')) return '归档位置出现了同名配套文件。请先核对并移开配套文件，再重试撤销。'
+  return '请先检查原位置与归档位置，保留两端文件，确认原因排除后再重试撤销。'
+}
 export function HistoryPage({
   s,
   go,
@@ -327,48 +335,66 @@ export function HistoryPage({
               </button>
             </Empty>
           ) : (
-            rows.slice(page * 60, page * 60 + 60).map((r) => (
-              <div
-                key={r.id}
-                className={
-                  'file-line history-grid ' + (selected.has(r.id) && r.status === 'moved' ? 'ticked' : '')
-                }
-              >
-                <button
-                  onClick={() => toggle(r.id)}
-                  disabled={r.status !== 'moved'}
-                  aria-label={'选择 ' + basename(r.source)}
+            rows.slice(page * 60, page * 60 + 60).map((r) => {
+              const failed = r.status === 'moved' && !!r.undoError
+              return (
+                <div
+                  key={r.id}
+                  className={
+                    'file-line history-grid ' +
+                    (selected.has(r.id) && r.status === 'moved' ? 'ticked' : '')
+                  }
                 >
-                  <Checkmark on={selected.has(r.id) && r.status === 'moved'} />
-                </button>
-                <button className="file-identity" onClick={() => setDetail(r)}>
-                  <KindIcon kind={r.kind} folder={r.directory} />
-                  <span className="info-lines">
-                    <strong title={basename(r.destination)}>{basename(r.destination)}</strong>
-                    <small>
-                      {basename(r.source) === basename(r.destination)
-                        ? r.group || r.reason
-                        : '原名 ' + basename(r.source)}
-                    </small>
+                  <button
+                    onClick={() => toggle(r.id)}
+                    disabled={r.status !== 'moved'}
+                    aria-label={'选择 ' + basename(r.source)}
+                  >
+                    <Checkmark on={selected.has(r.id) && r.status === 'moved'} />
+                  </button>
+                  <button className="file-identity" onClick={() => setDetail(r)}>
+                    <KindIcon kind={r.kind} folder={r.directory} />
+                    <span className="info-lines">
+                      <strong title={basename(r.destination)}>{basename(r.destination)}</strong>
+                      {failed ? (
+                        <small
+                          className="undo-failed-reason"
+                          title={'撤销未完成：' + r.undoError}
+                        >
+                          撤销未完成：{r.undoError}
+                        </small>
+                      ) : (
+                        <small>
+                          {basename(r.source) === basename(r.destination)
+                            ? r.group || r.reason
+                            : '原名 ' + basename(r.source)}
+                        </small>
+                      )}
+                    </span>
+                  </button>
+                  <button className="line-path" onClick={() => locate(r)}>
+                    <PathText p={dirname(r.status === 'undone' ? r.source : r.destination)} s={s} />
+                    <ArrowUpRight size={14} />
+                  </button>
+                  <small>{formatTime(r.time)}</small>
+                  <span
+                    className={'state ' + r.status + (failed ? ' undo-failed' : '')}
+                    title={failed ? '撤销未完成：' + r.undoError : undefined}
+                  >
+                    {r.status === 'undone'
+                      ? '已撤销'
+                      : r.status === 'moved'
+                        ? failed
+                          ? '已归档 · 撤销未完成'
+                          : r.automatic
+                            ? '自动归档'
+                            : '已归档'
+                        : '需复核'}
                   </span>
-                </button>
-                <button className="line-path" onClick={() => locate(r)}>
-                  <PathText p={dirname(r.status === 'undone' ? r.source : r.destination)} s={s} />
-                  <ArrowUpRight size={14} />
-                </button>
-                <small>{formatTime(r.time)}</small>
-                <span className={'state ' + r.status}>
-                  {r.status === 'undone'
-                    ? '已撤销'
-                    : r.status === 'moved'
-                      ? r.automatic
-                        ? '自动归档'
-                        : '已归档'
-                      : '需复核'}
-                </span>
-                <IconBtn icon={Ellipsis} label="查看记录详情" size={18} onClick={() => setDetail(r)} />
-              </div>
-            ))
+                  <IconBtn icon={Ellipsis} label="查看记录详情" size={18} onClick={() => setDetail(r)} />
+                </div>
+              )
+            })
           )}
         </div>
         <div className="bottom-actions">
@@ -431,6 +457,20 @@ export function HistoryPage({
                 <dd>{detail.note}</dd>
               </>
             )}
+            {detail.status === 'moved' && detail.undoError && (
+              <>
+                <dt>撤销未完成</dt>
+                <dd>{detail.undoError}</dd>
+                {detail.undoFailedAt && (
+                  <>
+                    <dt>失败时间</dt>
+                    <dd>{new Date(detail.undoFailedAt).toLocaleString()}</dd>
+                  </>
+                )}
+                <dt>处理建议</dt>
+                <dd>{undoAdvice(detail.undoError)}</dd>
+              </>
+            )}
           </dl>
           {versions.length > 0 && (
             <div className="versions">
@@ -457,7 +497,7 @@ export function HistoryPage({
                 }}
               >
                 <Undo2 size={16} />
-                撤销此项
+                {detail.undoError ? '重试撤销' : '撤销此项'}
               </button>
             )}
             {detail.status === 'conflict' ? (

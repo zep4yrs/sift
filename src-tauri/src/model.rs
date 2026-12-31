@@ -423,6 +423,12 @@ pub struct Entry {
     pub size: u64,
     #[serde(default)]
     pub reverted: Option<i64>,
+    /// Most recent undo failure that kept this archived entry in place.
+    /// Missing in older journals; an empty string means no pending failure.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub undo_error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_failed_at: Option<i64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
