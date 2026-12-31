@@ -762,8 +762,10 @@ fn run() -> Result<()> {
                     match s.engine.tick(now()) {
                         Ok(changed) => changed,
                         Err(e) => {
-                            s.engine.notice(format!("自动整理已暂停 · {e}"));
-                            let _ = s.engine.pause(true);
+                            let _ = s.engine.halt_auto(
+                                AutoHaltKind::SourceUnavailable,
+                                format!("自动整理已暂停 · {e}"),
+                            );
                             true
                         }
                     }

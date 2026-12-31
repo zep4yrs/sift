@@ -313,7 +313,9 @@ function App() {
       {(page === 'review' || page === 'pending') && (
         <ReviewPage {...file} key={page + (scope ?? '')} pending={page === 'pending'} />
       )}
-      {page === 'prefs' && <Prefs {...app} setup={setup} leave={leave} />}
+      {page === 'prefs' && (
+        <Prefs {...app} setup={setup} leave={leave} initialTab={scope} />
+      )}
       {busy && (
         <div className="progress-veil" role="status">
           <div className="busy">

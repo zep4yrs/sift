@@ -360,6 +360,72 @@ pub enum State {
     Conflict,
     Held,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoStage {
+    Writing,
+    Waiting,
+    Checking,
+    Paused,
+    Blocked,
+    Conflict,
+    Suggested,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCondition {
+    Downloading,
+    WaitingDownload,
+    Checking,
+    Paused,
+    DownloadUnverified,
+    Missed,
+    TypeNotAuthorized,
+    PreviewOnly,
+    Risky,
+    Conflict,
+    NeedsReview,
+    Protected,
+    Held,
+    WaitingTemp,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoActionId {
+    PreviewOld,
+    ViewScope,
+    AdjustScope,
+    OpenPending,
+    Progress,
+    Resume,
+    CheckSources,
+    Locate,
+    Undo,
+    Conflicts,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoFocusKind {
+    Stopped,
+    Writing,
+    Waiting,
+    Checking,
+    Scope,
+    Conflict,
+    Blocked,
+    Done,
+    Legacy,
+    Idle,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoHaltKind {
+    Interrupted,
+    LogError,
+    Paused,
+    WatchLost,
+    SourceUnavailable,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
@@ -381,6 +447,9 @@ pub struct Item {
     pub scope: String,
     pub automatic: bool,
     pub remaining: u32,
+    /// Kernel-classified reason why an automatic move did not happen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<AutoCondition>,
     #[serde(default)]
     pub preview_version: String,
     /// Kernel-computed stable identity of this file at its path: path key plus
@@ -431,6 +500,12 @@ pub struct Entry {
     pub size: u64,
     #[serde(default)]
     pub reverted: Option<i64>,
+    /// Most recent undo failure that kept this archived entry in place.
+    /// Missing in older journals; an empty string means no pending failure.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub undo_error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_failed_at: Option<i64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {

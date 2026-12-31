@@ -98,6 +98,8 @@
 
 ## 开发与验证
 
+准备提改动时，请先看[贡献指南](CONTRIBUTING.md)和[工程约束与合并标准](docs/工程约束.md)。界面改动可直接对照[实测截图](docs/视觉语言规范.md)和[可交互的正反例](docs/视觉语言规范.html#acceptance)（下载后用浏览器打开）。
+
 下一版计划让拾序记住纠正，把同一批资料里重复的问题合在一起问。[1.1 开发任务与验收标准](docs/development-1.1.md) · [1.2 至 2.0 路线图](docs/roadmap.md)
 
 前端使用 React 和 TypeScript，桌面层使用 Tauri，Rust 负责目录监听、识别、移动和撤销记录。开发环境需要 Windows、Rust MSVC、Visual Studio C++ Build Tools、Windows SDK、Node.js 24 和 PowerShell 7。

@@ -109,6 +109,10 @@ impl Watch {
         }
         false
     }
+    #[cfg(test)]
+    pub fn inject(&mut self, e: Event) {
+        self.deferred.push(e);
+    }
     pub fn events(&mut self) -> Vec<Event> {
         let mut e = std::mem::take(&mut self.deferred);
         e.extend(self.rx.try_iter().take(8192usize.saturating_sub(e.len())));
