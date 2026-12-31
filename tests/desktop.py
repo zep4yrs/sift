@@ -495,8 +495,38 @@ def exercise(p,root,click,button,case):
         expect(p.locator(".receipt")).to_contain_text("已暂停",timeout=5000)
         expect(p.locator(".receipt")).to_contain_text("恢复整理")
         capture(p,"77-paused")
-        click("恢复整理")
+        # Restore failure must not claim success, through either home entry.
+        paused_source=source.rename(user/"下载-临时")
+        try:
+            # Entry 1: live-caption toggle.
+            p.locator(".live-caption").click()
+            expect(p.locator(".toast")).to_contain_text("目录授权需复核",timeout=5000)
+            expect(p.locator(".toast")).not_to_contain_text("已恢复自动整理")
+            expect(p.locator(".live-caption")).to_contain_text("来源不可用")
+            expect(p.locator(".live-caption")).not_to_contain_text("自动整理中")
+            expect(p.locator(".receipt")).to_contain_text("来源不可用")
+            capture(p,"77-restore-failed-caption")
+            p.locator(".toast").wait_for(state="hidden",timeout=6000)
+            # Entry 2: receipt action "恢复整理".
+            p.locator(".receipt .auto-action").filter(has_text="恢复整理").click()
+            expect(p.locator(".toast")).to_contain_text("目录授权需复核",timeout=5000)
+            expect(p.locator(".toast")).not_to_contain_text("已恢复自动整理")
+            expect(p.locator(".live-caption")).to_contain_text("来源不可用")
+            expect(p.locator(".receipt")).to_contain_text("来源不可用")
+            capture(p,"77-restore-failed-action")
+        finally:
+            paused_source.rename(source)
+        # Source is back: restoring via the receipt action succeeds honestly.
+        p.locator(".receipt .auto-action").filter(has_text="恢复整理").click()
         expect(p.locator(".live-caption")).to_contain_text("自动整理中",timeout=8000)
+        expect(p.locator(".toast")).to_contain_text("已恢复自动整理")
+        # Live-caption pause/resume still reports success when it really recovers.
+        p.locator(".live-caption").click()
+        expect(p.locator(".receipt")).to_contain_text("已暂停",timeout=5000)
+        p.locator(".toast").wait_for(state="hidden",timeout=6000)
+        p.locator(".live-caption").click()
+        expect(p.locator(".live-caption")).to_contain_text("自动整理中",timeout=8000)
+        expect(p.locator(".toast")).to_contain_text("已恢复自动整理")
         assert (source/"old.pdf").exists() and (source/"copy.pdf").exists()
         # 5B: replace the target directory while a completed download waits out grace.
         wtmp=source/"wait.pdf.crdownload";wtmp.write_bytes(b"target-changed")
@@ -521,12 +551,16 @@ def exercise(p,root,click,button,case):
         p.get_by_text("已核对范围，同意按此设置处理新文件").click()
         click("应用新设置")
         expect(p.locator(".receipt")).to_contain_text("当前只生成建议",timeout=15000)
+        expect(p.locator(".live-caption")).to_contain_text("当前只生成建议")
         expect(p.locator(".auto-scope-btn")).to_contain_text("当前只生成建议")
         capture(p,"79-suggest-only")
         (source/"off.pdf.crdownload").write_bytes(b"no-auto-grant")
         p.wait_for_timeout(600)
         (source/"off.pdf.crdownload").rename(source/"off.pdf")
+        expect(p.locator(".live-caption")).to_contain_text("当前只生成建议",timeout=5000)
+        expect(p.locator(".receipt")).to_contain_text("当前只生成建议",timeout=5000)
         expect(p.locator(".attention")).to_contain_text("2 待核对",timeout=18000)
+        expect(p.locator(".live-caption")).to_contain_text("当前只生成建议")
         expect(p.locator(".receipt")).to_contain_text("当前只生成建议")
         assert (source/"off.pdf").exists()
         for name in ("old.pdf","copy.pdf","new.pdf","wait.pdf","off.pdf"):
@@ -614,6 +648,66 @@ def exercise(p,root,click,button,case):
         p.locator(".attention").click()
         excluded_row=p.locator(".file-line").filter(has_text="星辰计划_答案.pdf")
         expect(excluded_row).to_contain_text("冲突或命中排除条件",timeout=12000)
+        # Hold the two negative-case items, then test explicit software authorization.
+        for name in ("普通资料.pdf","星辰计划_答案.pdf"):
+            p.locator(f'button[aria-label="选择 {name}"]').click()
+        p.locator(".bottom-actions button").filter(has_text="保留原位").click()
+        expect(p.locator(".file-line")).to_have_count(0,timeout=8000)
+        click("返回圆环")
+        click("设置");click("调整整理方式")
+        click("下一步")
+        for name in ("文档按类型自动移动","图片按类型自动移动","视频按类型自动移动","音乐按类型自动移动"):
+            assert switch(name).get_attribute("aria-checked")!="true"
+        if switch("软件按类型自动移动").get_attribute("aria-checked")!="true":
+            switch("软件按类型自动移动").click()
+        click("下一步");click("下一步");click("下一步")
+        if switch("启用星辰计划").get_attribute("aria-checked")=="true":
+            switch("启用星辰计划").click()
+        click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("应用新设置")
+        expect(p.locator(".auto-scope-btn")).to_contain_text("自动移动：软件",timeout=15000)
+        expect(p.locator(".auto-scope-btn")).not_to_contain_text("1 条归组样例")
+        expect(p.locator(".live-caption")).to_contain_text("自动整理中")
+        p.locator(".auto-scope-btn").click()
+        dialog=p.get_by_role("dialog")
+        expect(dialog).to_contain_text("自动移动的类型")
+        expect(dialog).to_contain_text("已开启「软件」自动移动")
+        expect(dialog).not_to_contain_text("压缩包与安装包及其配套文件保持原位")
+        expect(dialog).not_to_contain_text("压缩包与安装包未开启自动移动")
+        capture(p,"86-software-scope")
+        click("关闭对话框")
+        # A ZIP with a split-volume companion is protected even when software is auto.
+        software_dir=source/"安装包与压缩包"
+        (source/"bundle.zip.crdownload").write_bytes(b"bundle")
+        p.wait_for_timeout(600)
+        (source/"bundle.z01").write_bytes(b"volume")
+        (source/"bundle.zip.crdownload").rename(source/"bundle.zip")
+        p.wait_for_timeout(12000)
+        assert (source/"bundle.zip").is_file() and (source/"bundle.z01").is_file()
+        assert not (software_dir/"bundle.zip").exists()
+        click("存量预览")
+        bundle_row=p.locator(".file-line").filter(has_text="bundle.zip")
+        expect(bundle_row).to_contain_text("整套保留原位",timeout=15000)
+        capture(p,"87-software-companion")
+        click("返回圆环")
+        # An ordinary segmented ZIP moves under the explicit software grant.
+        sz=source/"sample.zip.crdownload"
+        with open(sz,"wb") as f:
+            f.write(b"zip-1");f.flush();p.wait_for_timeout(600)
+            f.write(b"zip-2");f.flush()
+        sz.rename(source/"sample.zip")
+        expect(p.locator(".receipt")).to_contain_text("还需等",timeout=6000)
+        expect(p.locator(".receipt")).to_contain_text("已移入「下载 / 安装包与压缩包」",timeout=22000)
+        expect(p.locator(".receipt")).to_contain_text("sample.zip")
+        assert (software_dir/"sample.zip").read_bytes()==b"zip-1zip-2"
+        assert not (source/"sample.zip").exists()
+        capture(p,"88-software-moved")
+        click("整理历史")
+        p.locator("input[type=search]").fill("sample.zip")
+        expect(p.locator(".file-line")).to_have_count(1)
+        expect(p.locator(".file-line")).to_contain_text("自动归档")
+        capture(p,"89-software-history")
         print("PASS autosort",flush=True)
         return
     if case=="onboarding":

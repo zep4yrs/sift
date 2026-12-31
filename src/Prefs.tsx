@@ -16,7 +16,7 @@ import {
   labels,
   type AppProps,
 } from './ui'
-import { call, modeNames, readable, type Config } from './api'
+import { call, errText, modeNames, readable, type Config } from './api'
 import {
   ChevronRight,
   FolderOpen,
@@ -56,8 +56,13 @@ export function Prefs({
   const [installModel, showModel] = useState(false)
   const pause = () =>
     task('', async () => {
-      await call('pause', { paused: !s.paused })
-      await refresh()
+      try {
+        await call('pause', { paused: !s.paused })
+        await refresh()
+      } catch (e) {
+        await refresh().catch(() => {})
+        notify(errText(e))
+      }
     })
   const startup = (enabled: boolean) =>
     task(

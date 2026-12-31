@@ -9,7 +9,7 @@ use crate::{
     watcher::{Event, Watch},
 };
 use anyhow::{bail, ensure, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -146,6 +146,12 @@ pub struct AutoSort {
     pub last: Option<AutoDone>,
     pub legacy_files: usize,
 }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LegacySaved {
+    Map(HashMap<String, String>),
+    List(Vec<String>),
+}
 #[derive(Clone)]
 struct Incoming {
     stamp: Stamp,
@@ -199,7 +205,9 @@ pub struct Engine {
     preview_ids: Vec<String>,
     disk_keys: HashSet<String>,
     halt: Option<AutoHalt>,
-    legacy: HashSet<String>,
+    /// Pre-existing file identities captured at activation (path key -> object).
+    /// Kept immutable; the live count is reconciled against `baseline`.
+    legacy: HashMap<String, String>,
     legacy_files: usize,
 }
 impl Engine {
@@ -234,7 +242,7 @@ impl Engine {
         } else {
             None
         };
-        let legacy_saved = db.get::<HashSet<String>>("legacy")?;
+        let legacy_saved: Option<LegacySaved> = db.get("legacy")?;
         let places = places(lab.as_deref());
         let holds = db.holds()?;
         let review_only = db.get("review_only")?.unwrap_or_default();
@@ -274,19 +282,35 @@ impl Engine {
             disk_keys: cache.keys().cloned().collect(),
             cache,
             halt,
-            legacy: legacy_saved.clone().unwrap_or_default(),
+            legacy: HashMap::new(),
             legacy_files: 0,
         };
         if let Some(a) = app.active.clone() {
             app.rebaseline(true)?;
-            if legacy_saved.is_none() {
-                // Upgrade from a profile that predates explicit legacy tracking:
-                // everything currently at the source has not been auto-moved.
-                app.legacy = Self::current_legacy(&a);
-                let _ = app.db.set("legacy", &app.legacy);
+            let mut migrated = false;
+            match legacy_saved {
+                Some(LegacySaved::Map(map)) => app.legacy = map,
+                Some(LegacySaved::List(keys)) => {
+                    // Older profiles stored only path keys. Bind each key to the
+                    // current identity where it still exists, then persist the map.
+                    let current = Self::current_legacy(&a);
+                    app.legacy = keys
+                        .into_iter()
+                        .filter_map(|k| current.get(&k).map(|obj| (k, obj.clone())))
+                        .collect();
+                    migrated = true;
+                }
+                None => {
+                    // Upgrade from a profile that predates explicit legacy tracking:
+                    // everything currently at the source has not been auto-moved.
+                    app.legacy = Self::current_legacy(&a);
+                    migrated = true;
+                }
             }
-            app.legacy.retain(|k| app.baseline.contains_key(k));
-            app.legacy_files = app.legacy.len();
+            app.recount_legacy();
+            if migrated {
+                app.db.set("legacy", &app.legacy)?;
+            }
         }
         Ok(app)
     }
@@ -523,7 +547,7 @@ impl Engine {
         "自动整理已暂停，恢复后会重新检查来源和目标"
     }
     fn grace_text(secs: u32) -> String {
-        if secs >= 60 && secs % 60 == 0 {
+        if secs >= 60 && secs.is_multiple_of(60) {
             format!("{} 分钟", secs / 60)
         } else {
             format!("{secs} 秒")
@@ -580,8 +604,8 @@ impl Engine {
             };
         }
     }
-    fn current_legacy(a: &Active) -> HashSet<String> {
-        let mut keys = HashSet::new();
+    fn current_legacy(a: &Active) -> HashMap<String, String> {
+        let mut map = HashMap::new();
         for s in &a.config.sources {
             if let Ok(rows) = fs::read_dir(s) {
                 for p in rows.flatten().map(|e| e.path()) {
@@ -591,13 +615,25 @@ impl Engine {
                     }
                     if let Ok(st) = guard::regular(&p) {
                         if !st.directory {
-                            keys.insert(key(&p));
+                            map.insert(key(&p), st.object);
                         }
                     }
                 }
             }
         }
-        keys
+        map
+    }
+    fn legacy_present(&self, k: &str) -> bool {
+        self.legacy
+            .get(k)
+            .is_some_and(|obj| self.baseline.get(k) == Some(obj))
+    }
+    fn recount_legacy(&mut self) {
+        self.legacy_files = self
+            .legacy
+            .iter()
+            .filter(|(k, obj)| self.baseline.get(*k) == Some(*obj))
+            .count();
     }
     fn place_label(&self, p: &Path) -> String {
         let mut best: Option<&Place> = None;
@@ -715,13 +751,19 @@ impl Engine {
         } else {
             "当前只生成建议 · 没有开启自动移动的类型或样例".to_string()
         };
-        let conditions = vec![
+        let software_auto = auto_kinds.contains(&Kind::Software);
+        let mut conditions = vec![
             "只处理启用后新到、观察到下载完成（临时文件改名为正式文件）的文件；直接复制和启用前已有的文件不会自动移动".into(),
             format!("下载完成后等待 {grace}，到期后重新检查文件、目标和权限"),
             "移动前再次核对来源与目标，同名不覆盖，跨盘只预览".into(),
-            "文件夹、工程、压缩包与安装包及其配套文件保持原位".into(),
-            "未授权的类型或未确认的内容只生成建议，等你核对".into(),
+            "文件夹、工程、系统文件，以及带有同名字幕、附件或分卷的受保护配套文件保持原位".into(),
         ];
+        if software_auto {
+            conditions.push("已开启「软件」自动移动：缺少配套文件、分卷或工程标记的压缩包与安装包会按原名移动到软件去向".into());
+        } else {
+            conditions.push("压缩包与安装包未开启自动移动，只生成建议，等你核对".into());
+        }
+        conditions.push("其他未授权的类型或未确认的内容只生成建议，等你核对".into());
         AutoScope {
             mode: c.mode,
             mode_name: mode_name.into(),
@@ -747,6 +789,8 @@ impl Engine {
             }
         } else if a.config.mode == Mode::Preview {
             "仅预览"
+        } else if !scope.auto_allowed {
+            "当前只生成建议"
         } else if !self.incoming.is_empty() {
             "正在观察"
         } else {
@@ -818,20 +862,6 @@ impl Engine {
                 item_id: None,
                 actions,
             }
-        } else if let Some(w) = active_wait {
-            let (kind, detail) = match w.stage {
-                AutoStage::Writing => (AutoFocusKind::Writing, "不会把短暂稳定当成下载完成"),
-                AutoStage::Waiting => (AutoFocusKind::Waiting, "到期后重新检查文件、目标和权限"),
-                _ => (AutoFocusKind::Checking, "到期后重新检查文件、目标和权限"),
-            };
-            AutoFocus {
-                kind,
-                title: w.reason.clone(),
-                detail: detail.into(),
-                remaining: w.remaining,
-                item_id: Some(w.id.clone()),
-                actions: w.actions.clone(),
-            }
         } else if let Some(c) = conflict_item {
             AutoFocus {
                 kind: AutoFocusKind::Conflict,
@@ -854,6 +884,20 @@ impl Engine {
                 remaining: 0,
                 item_id: None,
                 actions: vec![action(AutoActionId::ViewScope, "查看自动程度和适用范围")],
+            }
+        } else if let Some(w) = active_wait {
+            let (kind, detail) = match w.stage {
+                AutoStage::Writing => (AutoFocusKind::Writing, "不会把短暂稳定当成下载完成"),
+                AutoStage::Waiting => (AutoFocusKind::Waiting, "到期后重新检查文件、目标和权限"),
+                _ => (AutoFocusKind::Checking, "到期后重新检查文件、目标和权限"),
+            };
+            AutoFocus {
+                kind,
+                title: w.reason.clone(),
+                detail: detail.into(),
+                remaining: w.remaining,
+                item_id: Some(w.id.clone()),
+                actions: w.actions.clone(),
             }
         } else if let Some(b) = blocked {
             AutoFocus {
@@ -1010,8 +1054,17 @@ impl Engine {
         if paused {
             self.save_inbox()?;
         } else {
-            self.incoming.clear();
             self.rebaseline(true)?;
+            if self.paused || self.halt.is_some() {
+                let reason = self
+                    .halt
+                    .as_ref()
+                    .map(|h| h.reason.clone())
+                    .unwrap_or_else(|| "恢复自动整理失败，请检查来源目录".into());
+                self.revision += 1;
+                bail!("{reason}");
+            }
+            self.incoming.clear();
         }
         self.revision += 1;
         Ok(())
@@ -1086,7 +1139,13 @@ impl Engine {
             .filter(|(p, obj)| baseline.get(&key(p)) == Some(obj) && !a.config.blocked(p))
             .collect::<Vec<_>>();
         let paused = self.active.is_some() && self.paused;
-        self.db.install(&a, &baseline, &remembered, paused)?;
+        let legacy = Self::current_legacy(&a);
+        let legacy_files = legacy
+            .iter()
+            .filter(|(k, obj)| baseline.get(*k) == Some(*obj))
+            .count();
+        self.db
+            .install(&a, &baseline, &remembered, paused, &legacy)?;
         self.active = Some(a.clone());
         self.paused = paused;
         self.stop.store(paused, Ordering::SeqCst);
@@ -1107,9 +1166,8 @@ impl Engine {
         self.baseline = baseline;
         self.protected_dirs = folders;
         self.old_files = old;
-        self.legacy = Self::current_legacy(&a);
-        self.legacy_files = self.legacy.len();
-        let _ = self.db.set("legacy", &self.legacy);
+        self.legacy = legacy;
+        self.legacy_files = legacy_files;
         if paused {
             if self.halt.is_none() {
                 self.halt = Some(AutoHalt {
@@ -1187,8 +1245,7 @@ impl Engine {
                 self.baseline = baseline;
                 self.protected_dirs = folders;
                 self.old_files = old;
-                self.legacy.retain(|k| self.baseline.contains_key(k));
-                self.legacy_files = self.legacy.len();
+                self.recount_legacy();
                 if restore {
                     let former = self.db.get::<HashMap<String, String>>("baseline")?;
                     let pending = self
@@ -1792,7 +1849,11 @@ impl Engine {
     }
     fn mark_applied(&mut self, p: &Plan) {
         let path = key(&p.item.from);
+        let was_legacy = self.legacy_present(&path);
         self.baseline.remove(&path);
+        if was_legacy {
+            self.legacy_files = self.legacy_files.saturating_sub(1);
+        }
         self.inbox.remove(&path);
         self.incoming.remove(&path);
         self.holds.insert(p.stamp.object.clone());
@@ -1804,11 +1865,7 @@ impl Engine {
         if p.item.directory {
             self.protected_dirs = self.protected_dirs.saturating_sub(1)
         } else {
-            self.old_files = self.old_files.saturating_sub(1);
-            if self.legacy.remove(&path) {
-                self.legacy_files = self.legacy_files.saturating_sub(1);
-                let _ = self.db.set("legacy", &self.legacy);
-            }
+            self.old_files = self.old_files.saturating_sub(1)
         }
         self.revision += 1;
     }
@@ -1929,7 +1986,12 @@ impl Engine {
             let name = label(&rec.entry.source);
             match archive::undo(&self.db, &a, rec, &mut checks) {
                 Ok(e) => {
-                    self.baseline.insert(key(&e.source), object.clone());
+                    let k = key(&e.source);
+                    let was_legacy = self.legacy_present(&k);
+                    self.baseline.insert(k.clone(), object.clone());
+                    if !was_legacy && self.legacy.get(&k) == Some(&object) {
+                        self.legacy_files += 1;
+                    }
                     self.holds.insert(object);
                     if e.directory {
                         self.protected_dirs += 1
@@ -2029,6 +2091,18 @@ impl Engine {
         let k = key(p);
         let obj = s.object.clone();
         let was = self.baseline.insert(k.clone(), obj.clone());
+        let legacy_before = self
+            .legacy
+            .get(&k)
+            .is_some_and(|expected| was.as_deref() == Some(expected.as_str()));
+        let legacy_after = self.legacy.get(&k).is_some_and(|expected| *expected == obj);
+        if legacy_before != legacy_after {
+            if legacy_after {
+                self.legacy_files += 1;
+            } else {
+                self.legacy_files = self.legacy_files.saturating_sub(1);
+            }
+        }
         if self.is_held(&s) {
             self.incoming.remove(&k);
             return Ok(());
@@ -2098,9 +2172,13 @@ impl Engine {
     }
     fn gone(&mut self, p: &Path) {
         let k = key(p);
+        let was_legacy = self.legacy_present(&k);
         self.preexisting_temp.remove(&k);
         self.incoming.remove(&k);
         self.baseline.remove(&k);
+        if was_legacy {
+            self.legacy_files = self.legacy_files.saturating_sub(1);
+        }
         self.cache.remove(&k);
         if let Some(i) = self.inbox.remove(&k) {
             self.plans.remove(&i);
@@ -2186,10 +2264,12 @@ impl Engine {
                 }
                 self.inbox.retain(|k, _| map.contains_key(k));
                 self.baseline = map;
+                self.recount_legacy();
                 self.save_baseline()?;
                 self.save_inbox()?;
                 self.revision += 1;
             }
+            self.recount_legacy();
             self.protected_dirs = folders;
             self.old_files = files;
             self.last_refresh = at;

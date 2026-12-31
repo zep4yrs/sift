@@ -3125,9 +3125,19 @@ body {
   gap: 4px;
 }
 .auto-zone .receipt-path {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
-  row-gap: 2px;
+  max-width: 100%;
+}
+.auto-zone .receipt-path > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auto-zone .receipt-path .auto-action {
+  flex: 0 0 auto;
 }
 .auto-zone .receipt-path .auto-action {
   font-size: clamp(13px, min(1.6vh, 1.1vw), 16px);

@@ -1040,8 +1040,12 @@ fn dossier_continuity_and_same_format() {
         (5_000, false),
     ] {
         let files: Vec<_> = (0..n)
-            .map(|i| {
-                let ext = if mixed && i % 2 == 0 { "docx" } else { "pdf" };
+            .map(|i: usize| {
+                let ext = if mixed && i.is_multiple_of(2) {
+                    "docx"
+                } else {
+                    "pdf"
+                };
                 Path::new(r"C:\Tmp").join(format!("北辰计划_资料{i:04}.{ext}"))
             })
             .collect();
@@ -2898,6 +2902,7 @@ fn issue5_pause_lost_scope_preview_and_target_replacement() {
     assert!(!auto.scope.auto_allowed);
     assert!(auto.scope.auto_kinds.is_empty());
     assert!(auto.scope.summary.contains("当前只生成建议"));
+    assert_eq!(auto.caption, "当前只生成建议");
     assert_eq!(auto.focus.kind, AutoFocusKind::Scope);
     assert_eq!(auto.focus.title, "当前只生成建议");
     assert_eq!(
@@ -3221,6 +3226,309 @@ fn issue5_topic_sample_authorization_and_negative_cases() {
     assert_eq!(s.entries.len(), 1);
     assert_eq!(s.entries[0].status, "undone");
     assert!(nomatch.exists() && other_source.exists() && excluded.exists());
+}
+
+#[test]
+fn issue5_software_scope_matches_motion_companion_and_zero_grant() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    start(&mut app, |c| {
+        for r in &mut c.routes {
+            r.auto = r.kind == Kind::Software;
+        }
+        c.topics.clear();
+    });
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert!(auto.scope.auto_allowed);
+    assert_eq!(auto.scope.auto_kinds, vec![Kind::Software]);
+    assert!(auto.scope.summary.contains("自动移动：软件"));
+    assert!(auto
+        .scope
+        .conditions
+        .iter()
+        .any(|c| c.contains("已开启「软件」自动移动")));
+    assert!(auto
+        .scope
+        .conditions
+        .iter()
+        .all(|c| !(c.contains("压缩包") && c.contains("保持原位"))));
+    assert_eq!(auto.caption, "自动整理中");
+
+    let mut at = now();
+    // ① Authorized software: a segmented ZIP rename moves with its original name.
+    let temp = d.join("下载\\sample.zip.crdownload");
+    write_chunks(&temp, &[b"zip-data"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app.tick(at).unwrap();
+    fs::rename(&temp, d.join("下载\\sample.zip")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    at += 1_000;
+    app.tick(at).unwrap();
+    at += 12_000;
+    app.tick(at).unwrap();
+    let dest = d.join("下载\\安装包与压缩包\\sample.zip");
+    assert!(dest.exists() && !d.join("下载\\sample.zip").exists());
+    assert_eq!(fs::read(&dest).unwrap(), b"zip-data");
+    let s = app.state().unwrap();
+    assert_eq!(s.entries.len(), 1, "{:?}", s.entries);
+    assert!(s.entries[0].automatic && s.entries[0].status == "moved");
+    assert_eq!(
+        s.auto_sort.as_ref().unwrap().focus.kind,
+        AutoFocusKind::Done
+    );
+
+    // ② Protected companion volume: even with software auto it stays in place.
+    let ctemp = d.join("下载\\bundle.zip.crdownload");
+    let bundle = d.join("下载\\bundle.zip");
+    write_chunks(&ctemp, &[b"bundle"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    at += 1_000;
+    app.tick(at).unwrap();
+    fs::write(d.join("下载\\bundle.z01"), b"volume").unwrap();
+    fs::rename(&ctemp, &bundle).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    at += 1_000;
+    app.tick(at).unwrap();
+    at += 12_000;
+    app.tick(at).unwrap();
+    assert!(bundle.exists());
+    assert!(!d.join("下载\\安装包与压缩包\\bundle.zip").exists());
+    assert_eq!(app.state().unwrap().entries.len(), 1);
+    let scan = app.scan(0).unwrap();
+    let item = scan.items.iter().find(|i| i.name == "bundle.zip").unwrap();
+    assert_eq!(item.state, State::Protected);
+    assert_eq!(item.condition, Some(AutoCondition::Protected));
+    assert!(
+        item.reason.contains("整套保留原位") && item.reason.contains("分卷"),
+        "{}",
+        item.reason
+    );
+
+    // ③ Zero automatic grants: receipt and caption both say only suggestions.
+    let mut c = app.active.as_ref().unwrap().config.clone();
+    for r in &mut c.routes {
+        r.auto = false;
+    }
+    c.topics.clear();
+    let trial = app.trial(c.clone(), 0).unwrap();
+    app.activate(c, &trial.token, &[true; 6]).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert!(!auto.scope.auto_allowed);
+    assert_eq!(auto.caption, "当前只生成建议");
+    assert_eq!(auto.focus.kind, AutoFocusKind::Scope);
+    assert_eq!(auto.focus.title, "当前只生成建议");
+    assert!(auto
+        .scope
+        .conditions
+        .iter()
+        .any(|c| c.contains("压缩包与安装包未开启自动移动")));
+    assert!(auto
+        .scope
+        .conditions
+        .iter()
+        .all(|c| !(c.contains("压缩包") && c.contains("保持原位"))));
+    let temp2 = d.join("下载\\blocked.zip.crdownload");
+    let blocked = d.join("下载\\blocked.zip");
+    write_chunks(&temp2, &[b"blocked"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    at += 1_000;
+    app.tick(at).unwrap();
+    fs::rename(&temp2, &blocked).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    at += 1_000;
+    app.tick(at).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.caption, "当前只生成建议");
+    assert_eq!(auto.focus.kind, AutoFocusKind::Scope);
+    assert_eq!(auto.focus.title, "当前只生成建议");
+    at += 12_000;
+    app.tick(at).unwrap();
+    assert!(blocked.exists());
+    assert!(!d.join("下载\\安装包与压缩包\\blocked.zip").exists());
+    let s = app.state().unwrap();
+    assert_eq!(s.entries.len(), 1);
+    let item = s.inbox.iter().find(|i| i.name == "blocked.zip").unwrap();
+    assert_eq!(item.condition, Some(AutoCondition::TypeNotAuthorized));
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.caption, "当前只生成建议");
+    assert_eq!(auto.focus.kind, AutoFocusKind::Scope);
+    assert_eq!(auto.focus.title, "当前只生成建议");
+}
+
+#[test]
+fn issue5_restore_failure_keeps_paused_and_reports_reason() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    doc_auto(&mut app, |_| {});
+    app.pause(true).unwrap();
+    let source = d.join("下载");
+    let renamed = d.join("下载-临时");
+    fs::rename(&source, &renamed).unwrap();
+    let err = app.pause(false).unwrap_err().to_string();
+    assert!(err.contains("目录授权需复核"), "{err}");
+    let s = app.state().unwrap();
+    assert!(s.paused);
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.caption, "来源不可用");
+    assert_eq!(auto.focus.kind, AutoFocusKind::Stopped);
+    assert!(auto.focus.title.contains("来源不可用"));
+    assert!(auto.focus.detail.contains("目录授权需复核"));
+    assert_eq!(
+        auto.halt.as_ref().unwrap().kind,
+        AutoHaltKind::SourceUnavailable
+    );
+    // A second restore attempt while still unavailable must also fail.
+    assert!(app.pause(false).is_err());
+    assert!(app.state().unwrap().paused);
+    fs::rename(&renamed, &source).unwrap();
+    app.pause(false).unwrap();
+    let s = app.state().unwrap();
+    assert!(!s.paused);
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert!(auto.halt.is_none());
+    assert_eq!(auto.caption, "自动整理中");
+    assert!(auto.scope.sources.iter().all(|s| s.watching));
+}
+
+#[test]
+fn issue5_legacy_reconcile_matches_file_identity() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let keep = d.join("下载\\old_keep.txt");
+    let remove = d.join("下载\\old_remove.txt");
+    let replace = d.join("下载\\old_replace.txt");
+    for (p, body) in [(&keep, "keep"), (&remove, "remove"), (&replace, "replace")] {
+        fs::write(p, body).unwrap();
+    }
+    start(&mut app, |_| {});
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 3);
+    // External removal is reconciled through the watcher gone event.
+    fs::remove_file(&remove).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    app.tick(now()).unwrap();
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 2);
+    // Same path with a new file identity no longer counts as the old file.
+    fs::remove_file(&replace).unwrap();
+    fs::write(&replace, "different inode and content").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    app.tick(now() + 1_000).unwrap();
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 1);
+    assert!(keep.exists());
+    // Replacing while paused is reconciled again by rebaseline on resume.
+    app.pause(true).unwrap();
+    fs::remove_file(&keep).unwrap();
+    fs::write(&keep, "replaced while paused").unwrap();
+    app.pause(false).unwrap();
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 0);
+    // An unchanged pre-existing file keeps counting across downloads and ticks.
+    let tmp2 = tempdir().unwrap();
+    let d2 = tmp2.path();
+    let mut app2 = app_at(d2);
+    let stable_old = d2.join("下载\\stable_old.txt");
+    fs::write(&stable_old, "old").unwrap();
+    start(&mut app2, |c| {
+        for r in &mut c.routes {
+            if r.kind == Kind::Document {
+                r.auto = true;
+            }
+        }
+    });
+    assert_eq!(app2.state().unwrap().auto_sort.unwrap().legacy_files, 1);
+    let temp = d2.join("下载\\fresh.pdf.crdownload");
+    write_chunks(&temp, &[b"fresh"]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    app2.tick(now()).unwrap();
+    fs::rename(&temp, d2.join("下载\\fresh.pdf")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let t = now();
+    app2.tick(t).unwrap();
+    app2.tick(t + 12_000).unwrap();
+    let s = app2.state().unwrap();
+    assert_eq!(s.entries.len(), 1);
+    assert_eq!(s.auto_sort.unwrap().legacy_files, 1);
+    assert!(stable_old.exists());
+}
+
+#[test]
+fn issue5_legacy_batch_persistence_bounded_restart_and_migration() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for i in 0..240 {
+        fs::write(d.join(format!("下载\\old{i:03}.txt")), format!("old {i}")).unwrap();
+    }
+    start(&mut app, |_| {});
+    let (activation_writes, activation_bytes) = app.db.kv_writes("legacy");
+    assert_eq!(
+        activation_writes, 1,
+        "activation persists legacy once, atomically"
+    );
+    assert!(activation_bytes > 0 && activation_bytes < 96 * 1024);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 240);
+    let scan = app.scan(0).unwrap();
+    assert_eq!(scan.items.len(), 240);
+    let ids: Vec<String> = scan.items.iter().map(|i| i.id.clone()).collect();
+    // Batch 1: 100 files. No per-file rewrite of kv.legacy.
+    let report = app.commit(&ids[..100], false).unwrap();
+    assert_eq!(report.done, 100, "{:?}", report.issues);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 140);
+    assert_eq!(
+        app.db.kv_writes("legacy"),
+        (activation_writes, activation_bytes)
+    );
+    // Simulate an abnormal stop between batches: legacy is rebuilt from disk + kv.
+    drop(app);
+    let mut app = app_at(d);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 140);
+    assert_eq!(app.db.kv_writes("legacy"), (0, 0));
+    let stored: serde_json::Value = app.db.get("legacy").unwrap().unwrap();
+    assert_eq!(stored.as_object().unwrap().len(), 240);
+    // Batch 2: remaining 140 files, still no kv.legacy rewrite.
+    let scan = app.scan(0).unwrap();
+    assert_eq!(scan.items.len(), 140);
+    let ids2: Vec<String> = scan.items.iter().map(|i| i.id.clone()).collect();
+    let report = app.commit(&ids2, false).unwrap();
+    assert_eq!(report.done, 140, "{:?}", report.issues);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 0);
+    assert_eq!(app.db.kv_writes("legacy"), (0, 0));
+    // Batch undo restores the original identities and count without rewriting legacy.
+    let all_ids: Vec<String> = app
+        .state()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(all_ids.len(), 240);
+    let undone = app.undo(&all_ids).unwrap();
+    assert_eq!(undone.done, 240, "{:?}", undone.issues);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 240);
+    assert_eq!(app.db.kv_writes("legacy"), (0, 0));
+    let legacy_json = app.db.get::<serde_json::Value>("legacy").unwrap().unwrap();
+    let legacy_len = serde_json::to_string(&legacy_json).unwrap().len();
+    assert!(legacy_len > 0 && legacy_len < 96 * 1024, "{legacy_len}");
+    // Old array format (path keys only) migrates to the identity map on open.
+    let old_keys = vec![
+        key(&d.join("下载\\old000.txt")),
+        key(&d.join("下载\\old001.txt")),
+    ];
+    app.db.set("legacy", &old_keys).unwrap();
+    drop(app);
+    let app = app_at(d);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 2);
+    let migrated: serde_json::Value = app.db.get("legacy").unwrap().unwrap();
+    assert_eq!(migrated.as_object().unwrap().len(), 2);
+    // Offline removal is reconciled on the next open.
+    fs::remove_file(d.join("下载\\old000.txt")).unwrap();
+    drop(app);
+    let app = app_at(d);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 1);
 }
 
 #[test]

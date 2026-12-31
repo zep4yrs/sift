@@ -7,6 +7,7 @@ import {
   dirname,
   readable,
   bytes,
+  errText,
   type AutoAction,
   type Entry,
   type Kind,
@@ -190,24 +191,25 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
   }
   const lastBatch = latest ? done.filter((e) => e.batch === latest.batch) : []
   const locate = (e: Entry) => task('', () => call('locate', { id: e.id, history: true }))
-  const pause = () =>
+  const changePause = (next: boolean) =>
     task('', async () => {
-      await call('pause', { paused: !s.paused })
-      await refresh()
-      notify(s.paused ? '已恢复自动整理' : '自动整理已暂停')
+      try {
+        await call('pause', { paused: next })
+        await refresh()
+        notify(next ? '自动整理已暂停' : '已恢复自动整理')
+      } catch (e) {
+        await refresh().catch(() => {})
+        notify(errText(e))
+      }
     })
+  const pause = () => changePause(!s.paused)
   const act = (id: string) => {
     if (id === 'preview_old') review()
     else if (id === 'view_scope') setScopeOpen(true)
     else if (id === 'adjust_scope') setup(1)
     else if (id === 'open_pending' || id === 'progress') go('pending')
     else if (id === 'resume') {
-      if (s.paused || auto?.halt)
-        task('', async () => {
-          await call('pause', { paused: false })
-          await refresh()
-          notify('已恢复自动整理')
-        })
+      if (s.paused || auto?.halt) changePause(false)
     } else if (id === 'check_sources') go('prefs', 'paths')
     else if (id === 'locate') {
       const entry = auto?.last
@@ -437,7 +439,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
                   )}
                 </div>
                 <div className="receipt-path">
-                  <span>
+                  <span title={focusItem ? focus.title + (focus.detail ? ' · ' + focus.detail : '') : focus.detail}>
                     {focusItem ? focus.title : focus.detail}
                     {focusItem && focus.detail ? ' · ' + focus.detail : ''}
                   </span>
