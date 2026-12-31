@@ -16,7 +16,9 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: windows-latest
+    # Retest windows-latest once the hosted WebView2 issue is resolved.
+    # https://github.com/actions/runner-images/issues/14738
+    runs-on: windows-2022
     timeout-minutes: 55
     env:
       CARGO_TERM_COLOR: always
