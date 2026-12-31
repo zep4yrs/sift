@@ -3436,3 +3436,13 @@ body {
     line-height: 1.4;
   }
 }
+
+/* Non-guide auto receipts use the full slot width so one-line reasons do not
+   wrap into a second row and push past the footer at 1200x784 or 900x630. */
+.home.live .activity-zone:not(.has-guide) {
+  width: min(64vw, 760px);
+}
+.home.live .activity-zone:not(.has-guide) .auto-zone,
+.home.live .activity-zone:not(.has-guide) .auto-zone > .receipt {
+  width: 100%;
+}
