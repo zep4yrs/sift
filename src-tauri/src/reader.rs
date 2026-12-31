@@ -13,7 +13,7 @@ use std::{
 };
 use windows::{
     core::HSTRING,
-    Data::Pdf::{PdfDocument, PdfPageRenderOptions},
+    Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions},
     Globalization::Language,
     Graphics::Imaging::{
         BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapPixelFormat, BitmapTransform,
@@ -29,7 +29,7 @@ pub const PREVIEW_TEXT_LIMIT: usize = 32 * 1024;
 pub const PREVIEW_MAX_SIDE: u32 = 1280;
 pub const PREVIEW_MAX_PIXELS: u64 = 45_000_000;
 pub const PREVIEW_OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
-const PREVIEW_TIMEOUT: Duration = Duration::from_secs(12);
+const PREVIEW_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
 pub struct Reading {
     pub text: String,
@@ -400,15 +400,18 @@ pub(crate) fn pipe(
         Duration::from_secs(secs),
         cancel,
         "本机识别已取消或超时，原件未动",
+        "本机识别已取消或超时，原件未动",
         "本机识别未完成，请检查文件和模型包",
     )
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pipe_with_timeout(
     mut command: Command,
     input: Vec<u8>,
     limit: u64,
     timeout: Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
+    cancelled: &str,
     timed_out: &str,
     failed: &str,
 ) -> Result<Vec<u8>> {
@@ -431,9 +434,8 @@ pub(crate) fn pipe_with_timeout(
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if cancel.is_some_and(|v| v.load(std::sync::atomic::Ordering::Acquire))
-            || start.elapsed() > timeout
-        {
+        let was_cancelled = cancel.is_some_and(|v| v.load(std::sync::atomic::Ordering::Acquire));
+        if was_cancelled || start.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
             // Never block the request on a pipe reader after killing the
@@ -441,7 +443,7 @@ pub(crate) fn pipe_with_timeout(
             // the UI waiting past the time budget.
             drop(tx);
             drop(rx);
-            bail!("{timed_out}");
+            bail!("{}", if was_cancelled { cancelled } else { timed_out });
         }
         std::thread::sleep(Duration::from_millis(30));
     };
@@ -637,14 +639,29 @@ fn preview_image(data: &[u8]) -> Result<Preview> {
         png.len() as u64 <= PREVIEW_OUTPUT_LIMIT / 2,
         "预览图片超出输出预算"
     );
+    // Report the pixels actually encoded in the PNG, not only the request.
+    let (aw, ah) = png_dimensions(&png)?;
+    ensure!(aw.max(ah) <= PREVIEW_MAX_SIDE, "预览图片超出 1280 像素预算");
     Ok(Preview {
         kind: "image".into(),
         mime: "image/png".into(),
         data: base64(&png),
-        width: tw,
-        height: th,
+        width: aw,
+        height: ah,
         ..Default::default()
     })
+}
+fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
+    ensure!(
+        bytes.len() >= 24
+            && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+            && &bytes[12..16] == b"IHDR",
+        "预览 PNG 图片头部无效"
+    );
+    let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    ensure!(w > 0 && h > 0, "预览 PNG 图片尺寸无效");
+    Ok((w, h))
 }
 fn encrypted_pdf(data: &[u8]) -> bool {
     // The trailer /Encrypt dictionary is stored in clear text in every
@@ -656,7 +673,22 @@ fn encrypted_pdf(data: &[u8]) -> bool {
                 .is_none_or(|c| c.is_ascii_whitespace() || b"<>[]()/".contains(c))
     })
 }
-fn preview_pdf(data: &[u8]) -> Result<Preview> {
+fn render_pdf_page(page: &PdfPage, width: u32, height: u32) -> Result<Vec<u8>> {
+    let out = InMemoryRandomAccessStream::new()?;
+    let options = PdfPageRenderOptions::new()?;
+    options.SetDestinationWidth(width.max(1))?;
+    options.SetDestinationHeight(height.max(1))?;
+    options.SetBitmapEncoderId(BitmapEncoder::PngEncoderId()?)?;
+    page.RenderWithOptionsToStreamAsync(&out, &options)
+        .map_err(|_| anyhow!("PDF 首页渲染失败，文件可能已损坏"))?
+        .join()
+        .map_err(|_| anyhow!("PDF 首页渲染失败，文件可能已损坏"))?;
+    read_stream(&out)
+}
+/// Render the first page as PNG and return the pixels actually present in the
+/// encoded PNG. `dpi_scale` is 1.0 in production; tests use it to simulate a
+/// renderer that scales requested DIPs by the system display scaling (150%).
+pub(crate) fn preview_pdf_with_scale(data: &[u8], dpi_scale: f64) -> Result<Preview> {
     winrt();
     ensure!(data.starts_with(b"%PDF-"), "文件内容与 PDF 扩展名不符");
     ensure!(!encrypted_pdf(data), "PDF 已加密，无法预览");
@@ -681,22 +713,49 @@ fn preview_pdf(data: &[u8]) -> Result<Preview> {
     );
     let (sw, sh) = (f64::from(size.Width), f64::from(size.Height));
     let scale = (PREVIEW_MAX_SIDE as f64 / sw.max(sh)).min(1.0);
-    let tw = ((sw * scale).round() as u32).clamp(1, PREVIEW_MAX_SIDE);
-    let th = ((sh * scale).round() as u32).clamp(1, PREVIEW_MAX_SIDE);
-    let out = InMemoryRandomAccessStream::new()?;
-    let options = PdfPageRenderOptions::new()?;
-    options.SetDestinationWidth(tw)?;
-    options.SetDestinationHeight(th)?;
-    options.SetBitmapEncoderId(BitmapEncoder::PngEncoderId()?)?;
-    page.RenderWithOptionsToStreamAsync(&out, &options)
-        .map_err(|_| anyhow!("PDF 首页渲染失败，文件可能已损坏"))?
-        .join()
-        .map_err(|_| anyhow!("PDF 首页渲染失败，文件可能已损坏"))?;
+    let target_w = ((sw * scale).round() as u32).clamp(1, PREVIEW_MAX_SIDE);
+    let target_h = ((sh * scale).round() as u32).clamp(1, PREVIEW_MAX_SIDE);
+    let mut req_w = target_w;
+    let mut req_h = target_h;
+    let mut rendered = None;
+    for attempt in 0..6 {
+        // Production passes the requested size directly; the debug/test scale
+        // emulates a DPI-virtualised renderer producing req * dpi_scale pixels.
+        let ask_w = ((req_w as f64) * dpi_scale).round().max(1.0) as u32;
+        let ask_h = ((req_h as f64) * dpi_scale).round().max(1.0) as u32;
+        let png = render_pdf_page(&page, ask_w, ask_h)?;
+        let (aw, ah) = png_dimensions(&png)?;
+        rendered = Some((png, aw, ah));
+        // Never oscillate over a one-pixel rounding difference at high DPI;
+        // the encoded PNG pixels are authoritative and returned below.
+        if aw.max(ah) <= PREVIEW_MAX_SIDE
+            && aw.abs_diff(target_w) <= 1
+            && ah.abs_diff(target_h) <= 1
+        {
+            break;
+        }
+        // Convert the observed pixels back into the next requested DIP size.
+        let fx = aw as f64 / req_w as f64;
+        let fy = ah as f64 / req_h as f64;
+        let mut next_w = (target_w as f64 / fx).round().max(1.0) as u32;
+        let mut next_h = (target_h as f64 / fy).round().max(1.0) as u32;
+        let projected = (next_w as f64 * fx).max(next_h as f64 * fy);
+        if projected > PREVIEW_MAX_SIDE as f64 {
+            let k = PREVIEW_MAX_SIDE as f64 / projected;
+            next_w = ((next_w as f64 * k).floor() as u32).max(1);
+            next_h = ((next_h as f64 * k).floor() as u32).max(1);
+        }
+        if attempt > 0 && (next_w, next_h) == (req_w, req_h) {
+            break;
+        }
+        req_w = next_w;
+        req_h = next_h;
+    }
     page.Close()?;
-    let png = read_stream(&out)?;
+    let (png, aw, ah) = rendered.context("PDF 首页未能生成预览图片")?;
     ensure!(
-        png.starts_with(&[0x89, b'P', b'N', b'G']),
-        "PDF 首页未能生成预览图片"
+        aw.max(ah) <= PREVIEW_MAX_SIDE,
+        "PDF 首页预览超出 1280 像素预算"
     );
     ensure!(
         png.len() as u64 <= PREVIEW_OUTPUT_LIMIT / 2,
@@ -706,11 +765,14 @@ fn preview_pdf(data: &[u8]) -> Result<Preview> {
         kind: "pdf".into(),
         mime: "image/png".into(),
         data: base64(&png),
-        width: tw,
-        height: th,
+        width: aw,
+        height: ah,
         pages,
         ..Default::default()
     })
+}
+fn preview_pdf(data: &[u8]) -> Result<Preview> {
+    preview_pdf_with_scale(data, 1.0)
 }
 pub fn preview_decode(ext: &str, data: &[u8], truncated: bool) -> Result<Preview> {
     ensure!(data.len() as u64 <= MAX_BYTES, "超过预览读取预算");
@@ -737,6 +799,22 @@ pub fn preview_worker(ext: &str, truncated: bool) -> Result<()> {
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|ms| *ms > 0 && bytes.windows(17).any(|w| w == b"SIFT-HANG-PREVIEW"))
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("SIFT_TEST_PREVIEW_CANCEL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0 && bytes.windows(19).any(|w| w == b"SIFT-CANCEL-PREVIEW"))
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("SIFT_TEST_PREVIEW_THROTTLE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0 && bytes.windows(21).any(|w| w == b"SIFT-THROTTLE-PREVIEW"))
     {
         std::thread::sleep(Duration::from_millis(ms));
     }
@@ -775,6 +853,8 @@ pub fn preview(
         ensure!(s.size <= MAX_BYTES, "文件超过 24 MiB 预览上限，未读取原件");
     }
     ensure!(s.size > 0 && !s.directory, "空文件或文件夹没有可预览的内容");
+    let cancelled = || cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire));
+    ensure!(!cancelled(), "预览已取消（已关闭、切换或撤权），原件未动");
     let handle = guard::stable_read(p, s)
         .map_err(|e| anyhow!("文件正在写入、被占用或身份已变化，未读取原件 · {e}"))?;
     let truncated = ext == "txt" && s.size > PREVIEW_TEXT_LIMIT as u64;
@@ -792,6 +872,7 @@ pub fn preview(
     if cfg!(test) {
         return preview_decode(&ext, &input, truncated);
     }
+    ensure!(!cancelled(), "预览已取消（已关闭、切换或撤权），原件未动");
     let timeout = preview_timeout(&input);
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["--local-preview", &ext, if truncated { "1" } else { "0" }]);
@@ -805,6 +886,7 @@ pub fn preview(
         PREVIEW_OUTPUT_LIMIT,
         timeout,
         cancel,
+        "预览已取消（已关闭、切换或撤权），原件未动，结果已丢弃",
         &message,
         "本机预览未完成，原件未动",
     )?;

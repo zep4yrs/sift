@@ -71,6 +71,7 @@ export interface Item {
   automatic: boolean
   remaining: number
   previewVersion: string
+  identity: string
 }
 export interface PreviewResult {
   kind: 'image' | 'text' | 'pdf'

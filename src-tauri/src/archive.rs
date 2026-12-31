@@ -46,6 +46,7 @@ pub fn empty_item(path: &Path, s: &Stamp) -> Item {
         automatic: false,
         remaining: 0,
         preview_version: String::new(),
+        identity: String::new(),
     }
 }
 type TargetChain = (Vec<Binding>, Vec<PathBuf>);

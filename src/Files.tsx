@@ -3,6 +3,7 @@ import { FileDetail } from './Detail'
 import { ModelInstaller } from './ModelInstaller'
 import { ReviewTools } from './ReviewTools'
 import { collectionKey, compileQuery, relatedVersions } from './library'
+import { inheritSelection } from './preview'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -785,9 +786,7 @@ export function ReviewPage({
   const reload = async (limit = 0, opening = false) => {
     setActiveGroup('')
     if (!opening) {
-      keepSelected.current = items
-        .filter((i) => selected.has(i.id))
-        .map((i) => i.from)
+      keepSelected.current = items.filter((i) => selected.has(i.id)).map((i) => i.identity)
     }
     if (pending) {
       await task(limit ? '正在本机识别待核对文件' : '正在更新待核对文件', async () => {
@@ -862,17 +861,14 @@ export function ReviewPage({
     )
   }
   const items = pending ? s.inbox : (scan?.items ?? [])
-  // After a whole-list refresh (scan / refresh_inbox), re-select the same
-  // file identities under their new plan ids so the selection is preserved.
+  // After a whole-list refresh (scan / refresh_inbox), only the exact same
+  // unchanged files (same kernel identity and still selectable) inherit the
+  // previous selection; replaced or edited files never do.
   useEffect(() => {
-    const paths = keepSelected.current
-    if (!paths) return
+    const identities = keepSelected.current
+    if (!identities) return
     keepSelected.current = null
-    if (!paths.length) {
-      select(new Set())
-      return
-    }
-    select(new Set(items.filter((i) => paths.includes(i.from) && canSelect(i)).map((i) => i.id)))
+    select(inheritSelection(identities, items, canSelect))
   }, [items])
   const matches = useMemo(
     () =>

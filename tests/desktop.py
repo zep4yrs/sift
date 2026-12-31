@@ -1,6 +1,6 @@
 """Operate a debug Tauri process with its own disposable profile and local WebView2 session."""
 from __future__ import annotations
-import argparse, os, re, subprocess, tempfile, time, socket, json, sys, traceback, urllib.request, hashlib, shutil
+import argparse, base64, os, re, struct, subprocess, tempfile, time, socket, json, sys, traceback, urllib.request, hashlib, shutil
 sys.stdout.reconfigure(encoding="utf-8",errors="replace")
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
@@ -57,6 +57,8 @@ def run(case):
             os.environ.setdefault("SIFT_TEST_PREVIEW_DELAY_MS","800")
             os.environ.setdefault("SIFT_TEST_PREVIEW_HANG_MS","8000")
             os.environ.setdefault("SIFT_TEST_PREVIEW_TIMEOUT_MS","4000")
+            os.environ.setdefault("SIFT_TEST_PREVIEW_CANCEL_MS","5000")
+            os.environ.setdefault("SIFT_TEST_PREVIEW_THROTTLE_MS","3000")
         if case in ("installer","installer_error","installer_live"):
             os.environ.pop("SIFT_TEST_VISION",None)
             source=Path(os.environ.get("SIFT_MODEL_ZIP",ROOT/".local"/"publish-1.0.0"/"Sift-GLM-OCR-1.0.0-Q8-CPU.zip"))
@@ -131,7 +133,7 @@ def setup_mixed(p,root,click):
 
 def exercise(p,root,click,button,case):
     if case=="preview":
-        import pymupdf
+        import pymupdf, psutil
         user=root/"模拟用户"; source=user/"下载"
         fixtures=ROOT/"src-tauri"/"fixtures"
         renamed=[]
@@ -150,6 +152,12 @@ def exercise(p,root,click,button,case):
         put("预览_超长.txt", ("长文本开头标记\n"+"长"*40000).encode("utf-8"))
         put("预览_慢速.txt", "SIFT-SLOW-PREVIEW 慢速文件甲".encode("utf-8"))
         put("预览_快速.txt", "快速文件乙".encode("utf-8"))
+        put("取消等待.txt", "SIFT-CANCEL-PREVIEW 取消测试等待".encode("utf-8"))
+        put("取消甲.txt", "SIFT-CANCEL-PREVIEW 取消甲内容".encode("utf-8"))
+        put("取消乙.txt", "SIFT-CANCEL-PREVIEW 取消乙内容".encode("utf-8"))
+        put("取消快速.txt", "取消后快速文件丙".encode("utf-8"))
+        copy_fixture("配套预加.jpg","preview-photo.jpg")
+        put("配套延迟.jpg", (fixtures/"preview-photo.jpg").read_bytes()+b"\nSIFT-THROTTLE-PREVIEW\n")
         copy_fixture("预览_照片.jpg","preview-photo.jpg")
         copy_fixture("预览_宽图.png","preview-wide.png")
         copy_fixture("预览_两页.pdf","preview-two-pages.pdf")
@@ -182,34 +190,51 @@ def exercise(p,root,click,button,case):
             return p.evaluate("() => window.__TAURI_INTERNALS__.invoke('request', {req:{op:'state'}})")
         def reads():
             return app_state().get("previewReads") or 0
+        def preview_workers():
+            pids=[]
+            profile=str(root/"profile")
+            for pr in psutil.process_iter(["name","cmdline"]):
+                try:
+                    if (pr.info.get("name") or "").lower()!="sift.exe": continue
+                    cmd=pr.info.get("cmdline") or []
+                    if "--local-preview" not in cmd: continue
+                    if pr.environ().get("SIFT_TEST_HOME")==profile: pids.append(pr.pid)
+                except (psutil.NoSuchProcess,psutil.AccessDenied,PermissionError): pass
+            return pids
         assert reads()==0
         def detail_dialog():
             d=p.get_by_role("dialog",name="文件详情")
             expect(d).to_be_visible()
             return d
-        def wait_image(d,w,h,key):
-            expected_key=[key]
-            # 后端预览超时为 12s，这里必须明显大于它，避免冷启动时等待超时与后端超时撞车
-            p.wait_for_function("([w,h]) => { const imgs=[...document.querySelectorAll('dialog[open] .preview-image')]; const im=imgs[imgs.length-1]; return im && im.complete && im.naturalWidth===w && im.naturalHeight===h }",arg=[w,h],timeout=25000)
+        def wait_loaded(d):
+            # 后端生产预览超时为 20s，这里必须明显大于它，避免冷启动时等待超时与后端超时撞车
+            p.wait_for_function("() => { const imgs=[...document.querySelectorAll('dialog[open] .preview-image')]; const im=imgs[imgs.length-1]; return im && im.complete && im.naturalWidth>0 }",timeout=35000)
             im=d.locator(".preview-image")
-            actual=tuple(im.evaluate("(el)=>[el.naturalWidth,el.naturalHeight]"))
-            assert actual==(w,h),actual
-            measured[expected_key[0]]=actual
+            src=im.get_attribute("src") or ""
+            assert src.startswith("data:image/png;base64,"),src[:40]
+            raw=base64.b64decode(src.split(",",1)[1])
+            assert raw[:8]==b"\x89PNG\r\n\x1a\n" and raw[12:16]==b"IHDR"
+            iw,ih=struct.unpack(">II",raw[16:24])
+            nw,nh=im.evaluate("(el)=>[el.naturalWidth,el.naturalHeight]")
+            assert (iw,ih)==(nw,nh),("PNG IHDR != rendered image",iw,ih,nw,nh)
+            assert max(iw,ih)<=1280,("longest side over 1280",iw,ih)
+            meta=d.locator(".preview-meta").inner_text()
+            assert f"{iw} × {ih}" in meta,(iw,ih,meta)
+            return (iw,ih)
         def check(d,key):
             if key=="jpg":
-                wait_image(d,1280,960,"jpg")
+                actual=wait_loaded(d); assert actual==(1280,960),actual; measured["jpg"]=actual
                 expect(d.locator(".preview-meta")).to_contain_text("图片缩略图")
                 expect(d.locator(".preview-meta")).to_contain_text("1280 × 960")
             elif key=="png":
-                wait_image(d,1280,720,"png")
+                actual=wait_loaded(d); assert actual==(1280,720),actual; measured["png"]=actual
                 expect(d.locator(".preview-meta")).to_contain_text("图片缩略图")
                 expect(d.locator(".preview-meta")).to_contain_text("1280 × 720")
             elif key=="pdf":
-                wait_image(d,400,533,"pdf")
+                actual=wait_loaded(d); measured["pdf"]=actual
+                assert abs(actual[0]/actual[1]-400/533)<0.02,("PDF aspect changed",actual)
                 expect(d.locator(".preview-meta")).to_contain_text("PDF 首页")
                 expect(d.locator(".preview-meta")).to_contain_text("共 2 页，只渲染第 1 页")
-                img_src=d.locator(".preview-image").get_attribute("src") or ""
-                assert img_src.startswith("data:image/png;base64,"),img_src[:40]
             elif key in ("utf8","utf16","gbk"):
                 expected={"utf8":utf8_text,"utf16":utf16_text,"gbk":gbk_text}[key]
                 expect(d.locator(".preview-text")).to_be_visible()
@@ -329,6 +354,40 @@ def exercise(p,root,click,button,case):
         capture(p,"70-preview-text")
         fast.get_by_role("button",name="关闭对话框").click()
         expect(fast).to_be_hidden()
+        # Closing or switching cancels the actual reader process.
+        box.fill("取消等待.txt"); expect(p.locator(".file-line")).to_have_count(1,timeout=12000)
+        r0=reads()
+        click("核对 取消等待.txt"); d=detail_dialog()
+        d.get_by_role("tab",name="查看内容").click()
+        expect(d.locator(".preview-loading")).to_be_visible()
+        deadline=time.time()+5
+        while time.time()<deadline and not preview_workers(): p.wait_for_timeout(25)
+        assert preview_workers(),"delayed preview worker should be running"
+        t0=time.time()
+        d.get_by_role("button",name="关闭对话框").click(); expect(d).to_be_hidden()
+        while time.time()-t0<1.5 and preview_workers(): p.wait_for_timeout(20)
+        elapsed=time.time()-t0
+        assert not preview_workers(),("preview worker survived close",round(elapsed,3),preview_workers())
+        print("preview-cancel-close secs",round(elapsed,3),flush=True)
+        for name in ["取消甲.txt","取消乙.txt"]:
+            box.fill(name); expect(p.locator(".file-line")).to_have_count(1,timeout=12000)
+            click("核对 "+name); d=detail_dialog()
+            d.get_by_role("tab",name="查看内容").click()
+            expect(d.locator(".preview-loading")).to_be_visible()
+            deadline=time.time()+2
+            while time.time()<deadline and not preview_workers(): p.wait_for_timeout(20)
+            d.get_by_role("button",name="关闭对话框").click(); expect(d).to_be_hidden()
+        box.fill("取消快速.txt"); expect(p.locator(".file-line")).to_have_count(1,timeout=12000)
+        click("核对 取消快速.txt"); d=detail_dialog()
+        d.get_by_role("tab",name="查看内容").click()
+        expect(d.locator(".preview-text")).to_have_text("取消后快速文件丙",timeout=15000)
+        assert "取消甲" not in (d.locator(".preview-text").text_content() or "")
+        deliver=time.time()
+        while time.time()-deliver<1.5 and preview_workers(): p.wait_for_timeout(25)
+        assert not preview_workers(),("residual preview workers after switching",preview_workers())
+        print("preview-cancel-switch residual_workers",preview_workers(),flush=True)
+        assert reads()==r0+4,("cancel fixtures each begin one read",reads(),r0)
+        d.get_by_role("button",name="关闭对话框").click(); expect(d).to_be_hidden()
         # 7A: 归档前确认清单 (BatchList commit dialog) shares the same detail entry.
         box.fill("预览_")
         expect(p.locator(".file-line").first).to_be_visible()
@@ -435,6 +494,36 @@ def exercise(p,root,click,button,case):
         assert d.locator(".preview-image").count()==0
         assert reads()==r0
         d.get_by_role("button",name="关闭对话框").click(); expect(d).to_be_hidden()
+        # Companion added after the scan: refused before reading with zero reads.
+        r0=reads()
+        (source/"配套预加.xmp").write_text("<xmp>late companion</xmp>",encoding="utf-8")
+        d=open_in_review("配套预加.jpg")
+        assert d.get_by_role("button",name="定位原件").count()==1
+        d.get_by_role("tab",name="查看内容").click()
+        expect(d.locator(".preview-error")).to_contain_text("整套保留原位",timeout=8000)
+        expect(d.locator(".preview-error")).to_contain_text("同名字幕")
+        assert d.locator(".preview-image").count()==0 and d.locator(".preview-text").count()==0
+        assert reads()==r0,("pre-existing companion must be refused before reading",reads(),r0)
+        d.get_by_role("button",name="关闭对话框").click(); expect(d).to_be_hidden()
+        # Companion appears while the reader is working: result discarded, one read attempt.
+        r0=reads()
+        d=open_in_review("配套延迟.jpg")
+        d.get_by_role("tab",name="查看内容").click()
+        expect(d.locator(".preview-loading")).to_be_visible()
+        (source/"配套延迟.xmp").write_text("<xmp>during read</xmp>",encoding="utf-8")
+        expect(d.locator(".preview-error")).to_contain_text("整套保留原位",timeout=25000)
+        expect(d.locator(".preview-error")).to_contain_text("预览结果已丢弃")
+        assert d.locator(".preview-image").count()==0 and d.locator(".preview-text").count()==0
+        assert reads()==r0+1,("companion during read still counts one read attempt",reads(),r0)
+        d.get_by_role("button",name="关闭对话框").click(); expect(d).to_be_hidden()
+        # Reopening after the companion exists is refused with zero reads.
+        r0=reads()
+        d=open_in_review("配套延迟.jpg")
+        d.get_by_role("tab",name="查看内容").click()
+        expect(d.locator(".preview-error")).to_contain_text("整套保留原位",timeout=8000)
+        assert d.locator(".preview-image").count()==0
+        assert reads()==r0
+        d.get_by_role("button",name="关闭对话框").click(); expect(d).to_be_hidden()
         # No moves, indexing, OCR/enhanced model use or preview files on disk.
         after_state=app_state()
         assert after_state["entries"]==[]
@@ -443,19 +532,86 @@ def exercise(p,root,click,button,case):
         assert after_state["ocr"]==before_state["ocr"] and after_state["paddle"]==before_state["paddle"]
         assert not (root/"profile"/"models").exists()
         assert not [f for f in (root/"profile").rglob("*") if f.is_file() and f.suffix.lower() in (".png",".jpg",".jpeg",".pdf",".webp",".bmp")]
-        import psutil
         assert not [pr.info.get("name") for pr in psutil.process_iter(["name"]) if (pr.info.get("name") or "").lower()=="sift-vision.exe"]
-        assert {f.name for f in source.iterdir()}==initial_names
+        assert not preview_workers()
+        assert {f.name for f in source.iterdir()}==initial_names|{"配套预加.xmp","配套延迟.xmp"}
         for name,(digest,mtime) in baseline.items():
             st=(source/name).stat()
             assert hashlib.sha256((source/name).read_bytes()).hexdigest()==digest,name
             assert st.st_mtime_ns==mtime,name
         assert reads()>=9
-        assert measured["jpg"]==(1280,960) and measured["png"]==(1280,720) and measured["pdf"]==(400,533),measured
+        assert measured["jpg"]==(1280,960) and measured["png"]==(1280,720),measured
+        assert max(measured["pdf"])<=1280 and abs(measured["pdf"][0]/measured["pdf"][1]-400/533)<0.02,measured
         print("PASS preview: 7A/7B verified in review list and commit confirmation;",
               "display",env_info,"outputs",{k:list(v) for k,v in measured.items()},
+              "png_ihdr_matches_meta",True,
               "originals_sha256_mtime",len(baseline),"baseline",baseline_digest[:16],
               "paddle",before_state["paddle"],"ocr0 vision0 index0 moves0 copies0 reads",reads(),flush=True)
+        return
+    if case=="selection":
+        import psutil
+        user=root/"模拟用户"; source=user/"下载"
+        def sized(text,n):
+            b=text.encode("utf-8")
+            assert len(b)<=n,(len(b),n)
+            return b+b"."*(n-len(b))
+        unchanged=source/"unchanged.txt"; edited=source/"edited.txt"; replaced=source/"replaced.txt"
+        unchanged.write_bytes(sized("unchanged content stays",33))
+        edited.write_bytes(sized("edited-original",19))
+        replaced.write_bytes(sized("replaced-original",21))
+        unchanged_hash=hashlib.sha256(unchanged.read_bytes()).hexdigest()
+        unchanged_mtime=unchanged.stat().st_mtime_ns
+        ino_before={p.name:os.stat(p).st_ino for p in [unchanged,edited,replaced]}
+        size_before={p.name:p.stat().st_size for p in [unchanged,edited,replaced]}
+        assert size_before["edited.txt"]==19 and size_before["replaced.txt"]==21,size_before
+        click("开始设置")
+        for _ in range(4): click("下一步")
+        click("确认样例"); click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        click("存量预览")
+        p.locator(".progress-veil").wait_for(state="hidden",timeout=30000)
+        expect(p.locator(".file-line")).to_have_count(3,timeout=15000)
+        p.locator(".list-head.review-grid button").first.click()
+        expect(p.locator(".file-line.ticked")).to_have_count(3)
+        expect(p.locator(".bottom-actions .primary")).to_contain_text("确认归档 3 项")
+        # In-place edit (same file id, 19 B -> 35 B) and same-path replacement
+        # (new file id, 21 B -> 41 B); unchanged.txt stays untouched.
+        edited.write_bytes(sized("edited-in-place-longer-content",35))
+        moved=root/"移出原件"; moved.mkdir()
+        shutil.move(str(replaced), str(moved/"replaced.txt"))
+        replaced.write_bytes(sized("replaced-new-file-after-move",41))
+        ino_after={p.name:os.stat(p).st_ino for p in [unchanged,edited,replaced]}
+        size_after={p.name:p.stat().st_size for p in [unchanged,edited,replaced]}
+        assert ino_after["edited.txt"]==ino_before["edited.txt"],(ino_before,ino_after)
+        assert ino_after["replaced.txt"]!=ino_before["replaced.txt"],(ino_before,ino_after)
+        assert size_after=={"unchanged.txt":33,"edited.txt":35,"replaced.txt":41},size_after
+        print("selection-identities",{"edited_same_id":ino_after["edited.txt"]==ino_before["edited.txt"],"replaced_new_id":ino_after["replaced.txt"]!=ino_before["replaced.txt"],"sizes_before":size_before,"sizes_after":size_after},flush=True)
+        p.wait_for_timeout(8800)
+        click("重新扫描")
+        p.locator(".progress-veil").wait_for(state="hidden",timeout=30000)
+        expect(p.locator(".file-line")).to_have_count(3,timeout=15000)
+        expect(p.locator(".file-line.ticked")).to_have_count(1)
+        ticked=p.locator(".file-line.ticked")
+        expect(ticked).to_contain_text("unchanged.txt")
+        expect(ticked).not_to_contain_text("edited.txt")
+        expect(ticked).not_to_contain_text("replaced.txt")
+        expect(p.locator(".bottom-actions .primary")).to_contain_text("确认归档 1 项")
+        p.locator(".bottom-actions .primary").click()
+        commit=p.get_by_role("dialog",name=re.compile("^归档所选的"))
+        expect(commit).to_be_visible()
+        expect(commit.locator(".summary-list > div")).to_have_count(1)
+        expect(commit.locator(".summary-list")).to_contain_text("unchanged.txt")
+        commit.get_by_role("button",name="取消").click()
+        expect(commit).to_be_hidden()
+        assert hashlib.sha256(unchanged.read_bytes()).hexdigest()==unchanged_hash
+        assert unchanged.stat().st_mtime_ns==unchanged_mtime
+        assert {f.name for f in source.iterdir()}=={"unchanged.txt","edited.txt","replaced.txt"}
+        assert (moved/"replaced.txt").read_bytes()==sized("replaced-original",21)
+        state=p.evaluate("() => window.__TAURI_INTERNALS__.invoke('request', {req:{op:'state'}})")
+        assert state.get("entries")==[]
+        print("PASS selection: only unchanged.txt inherited the selection after rescan; edited/replaced were not selected",flush=True)
         return
     if case=="media":
         from PIL import Image
@@ -1022,5 +1178,5 @@ def exercise(p,root,click,button,case):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live","preview"],default="full")
+    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live","preview","selection"],default="full")
     args=parser.parse_args();run(args.case)

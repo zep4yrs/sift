@@ -404,7 +404,7 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
                     .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
                 session.engine.preview_begin(id, version)?
             };
-            let outcome = reader::preview(&job.path, &job.stamp, None);
+            let outcome = reader::preview(&job.path, &job.stamp, Some(&job.cancel));
             let result = {
                 let mut session = ctl
                     .session

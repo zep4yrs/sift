@@ -8,7 +8,7 @@ import {
   relatedVersions,
   reviewSummary,
 } from '../src/library.ts'
-import { previewBlockedReason, previewCaption, previewDataUrl } from '../src/preview.ts'
+import { inheritSelection, previewBlockedReason, previewCaption, previewDataUrl } from '../src/preview.ts'
 const when = new Date(2026, 0, 2, 15, 32)
 const stamp = (y, m, d, h = 4) => new Date(y, m - 1, d, h, 0, 0).getTime()
 const sample = (name, fields = {}) => ({
@@ -183,6 +183,7 @@ const previewItem = (name, fields = {}) => ({
   automatic: false,
   remaining: 0,
   previewVersion: 'rev:1:obj',
+  identity: 'ident-' + name,
   insight: { title: '', origin: '', topic: '', evidence: '', bundle: '', suggestion: '', conflict: false, uncertain: false },
   ...fields,
 })
@@ -216,4 +217,28 @@ test('preview captions describe text truncation, PDF first page and thumbnail si
   assert.equal(previewDataUrl({ kind: 'image', mime: 'image/png', data: 'AAAA' }), 'data:image/png;base64,AAAA')
   assert.equal(previewDataUrl({ kind: 'pdf', mime: 'text/html', data: 'AAAA' }), 'data:image/png;base64,AAAA')
   assert.equal(previewDataUrl({ kind: 'text', text: 'no image' }), '')
+})
+
+test('selection inheritance requires the same kernel identity and still-selectable file', () => {
+  const selectable = (i) => ['ready', 'review', 'held'].includes(i.state)
+  const before = [
+    previewItem('unchanged.txt', { identity: 'same-identity' }),
+    previewItem('replaced.txt', { identity: 'old-replaced' }),
+    previewItem('edited.txt', { identity: 'old-edited' }),
+    previewItem('protected.jpg', { identity: 'same-protected', state: 'protected' }),
+  ]
+  const after = [
+    previewItem('unchanged.txt', { id: 'new-unchanged', identity: 'same-identity' }),
+    previewItem('replaced.txt', { id: 'new-replaced', identity: 'new-replaced' }),
+    previewItem('edited.txt', { id: 'new-edited', identity: 'new-edited' }),
+    previewItem('protected.jpg', { id: 'new-protected', identity: 'same-protected', state: 'protected' }),
+  ]
+  const next = inheritSelection(
+    before.map((i) => i.identity),
+    after,
+    selectable,
+  )
+  assert.deepEqual([...next], ['new-unchanged'])
+  assert.equal(inheritSelection([], after, selectable).size, 0)
+  assert.equal(inheritSelection(['', 'missing'], after, selectable).size, 0)
 })

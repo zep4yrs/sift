@@ -2685,6 +2685,38 @@ fn preview_images_are_bounded_and_explain_failures() {
     assert!(bad.contains("损坏") || bad.contains("不受支持"), "{bad}");
 }
 
+fn png_size_from_base64(data: &str) -> (u32, u32) {
+    fn val(c: u8) -> u32 {
+        match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a') as u32 + 26,
+            b'0'..=b'9' => (c - b'0') as u32 + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => 0,
+        }
+    }
+    let bytes = data.as_bytes();
+    let mut out = Vec::with_capacity(24);
+    for i in (0..32).step_by(4) {
+        let (a, b, c, d) = (
+            val(bytes[i]),
+            val(bytes[i + 1]),
+            val(bytes[i + 2]),
+            val(bytes[i + 3]),
+        );
+        out.push(((a << 2) | (b >> 4)) as u8);
+        out.push(((b << 4) | (c >> 2)) as u8);
+        out.push(((c << 6) | d) as u8);
+    }
+    assert_eq!(out[..8], [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert_eq!(&out[12..16], b"IHDR");
+    (
+        u32::from_be_bytes(out[16..20].try_into().unwrap()),
+        u32::from_be_bytes(out[20..24].try_into().unwrap()),
+    )
+}
+
 #[test]
 fn preview_pdf_renders_only_first_page_and_handles_encryption_and_damage() {
     use crate::reader::preview_decode;
@@ -2693,6 +2725,10 @@ fn preview_pdf_renders_only_first_page_and_handles_encryption_and_damage() {
     assert_eq!(single.pages, 1);
     assert!(single.width <= 1280 && single.height <= 1280);
     assert!(single.data.starts_with("iVBORw0KGgo"));
+    assert_eq!(
+        (single.width, single.height),
+        png_size_from_base64(&single.data)
+    );
     let two = preview_decode(
         "pdf",
         include_bytes!("../fixtures/preview-two-pages.pdf"),
@@ -2700,8 +2736,9 @@ fn preview_pdf_renders_only_first_page_and_handles_encryption_and_damage() {
     )
     .unwrap();
     assert_eq!(two.pages, 2);
-    // Page 1 is 300x400 pt (400x533 DIP at 96 dpi); page 2 is 600x200 pt.
+    // Page 1 is 400x533 DIP at 100%; page 2 is 800x267 DIP.
     assert_eq!((two.width, two.height), (400, 533));
+    assert_eq!((two.width, two.height), png_size_from_base64(&two.data));
     let enc = preview_decode(
         "pdf",
         include_bytes!("../fixtures/preview-encrypted.pdf"),
@@ -2736,6 +2773,7 @@ fn preview_pipe_times_out_with_a_clear_reason() {
         1024,
         std::time::Duration::from_millis(250),
         None,
+        "预览已取消（测试），原件未动，结果已丢弃",
         "预览读取超时（测试），原件未动，结果已丢弃",
         "本机预览未完成",
     )
@@ -3094,4 +3132,226 @@ fn preview_customize_updates_only_the_changed_item_version() {
     );
     assert!(app.state().unwrap().entries.is_empty());
     assert_eq!(app.index_progress().phase, "idle");
+}
+
+#[test]
+fn preview_pdf_high_dpi_returns_actual_png_pixels_and_bounds() {
+    use crate::reader::{preview_decode, preview_pdf_with_scale};
+    for (bytes, ratio) in [
+        (
+            include_bytes!("../fixtures/linear.pdf").as_slice(),
+            960.0 / 560.0,
+        ),
+        (
+            include_bytes!("../fixtures/preview-two-pages.pdf").as_slice(),
+            400.0 / 533.0,
+        ),
+    ] {
+        let normal = preview_decode("pdf", bytes, false).unwrap();
+        let scaled = preview_pdf_with_scale(bytes, 1.5).unwrap();
+        for result in [&normal, &scaled] {
+            let (pw, ph) = png_size_from_base64(&result.data);
+            assert_eq!(
+                (result.width, result.height),
+                (pw, ph),
+                "metadata must match encoded PNG pixels"
+            );
+            assert!(pw <= 1280 && ph <= 1280, "{pw}x{ph} exceeds bound");
+            let actual_ratio = pw as f64 / ph as f64;
+            assert!(
+                (actual_ratio - ratio).abs() < 0.02,
+                "{pw}x{ph} ratio {actual_ratio} != {ratio}"
+            );
+        }
+        assert_eq!(
+            (normal.width, normal.height),
+            png_size_from_base64(&normal.data)
+        );
+        assert_eq!(
+            (scaled.width, scaled.height),
+            png_size_from_base64(&scaled.data)
+        );
+    }
+}
+
+#[test]
+fn preview_rechecks_companion_before_read_and_before_delivery() {
+    use crate::reader::Preview;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    let photo_bytes = include_bytes!("../fixtures/preview-photo.jpg");
+    fs::write(source.join("photopic.jpg"), photo_bytes).unwrap();
+    fs::write(source.join("延迟配图.jpg"), photo_bytes).unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    let photo = scan
+        .items
+        .iter()
+        .find(|i| i.name == "photopic.jpg")
+        .unwrap()
+        .clone();
+    let delayed = scan
+        .items
+        .iter()
+        .find(|i| i.name == "延迟配图.jpg")
+        .unwrap()
+        .clone();
+    let reads = app.state().unwrap().preview_reads;
+    // Companion appears after the scan but before the user opens preview.
+    fs::write(source.join("photopic.xmp"), "<xmp/>").unwrap();
+    let err = app
+        .preview_begin(&photo.id, &photo.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("找到同名字幕") && err.contains("整套保留原位"),
+        "{err}"
+    );
+    assert_eq!(app.state().unwrap().preview_reads, reads);
+    assert!(!app.preview_active());
+    // Companion appears while the reader is working: the result is discarded.
+    let job = app
+        .preview_begin(&delayed.id, &delayed.preview_version)
+        .unwrap();
+    assert_eq!(app.state().unwrap().preview_reads, reads + 1);
+    fs::write(source.join("延迟配图.xmp"), "<xmp/>").unwrap();
+    let late = app.preview_finish(
+        &job,
+        Ok(Preview {
+            kind: "image".into(),
+            mime: "image/png".into(),
+            data: "AAAA".into(),
+            width: 1,
+            height: 1,
+            ..Default::default()
+        }),
+    );
+    let err = late.unwrap_err().to_string();
+    assert!(
+        err.contains("找到同名字幕") && err.contains("整套保留原位") && err.contains("丢弃"),
+        "{err}"
+    );
+    assert!(!app.preview_active());
+    assert_eq!(app.state().unwrap().preview_reads, reads + 1);
+    assert_eq!(fs::read(source.join("延迟配图.jpg")).unwrap(), photo_bytes);
+    // Reopening after the companion exists is refused before reading again.
+    let err = app
+        .preview_begin(&delayed.id, &delayed.preview_version)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("整套保留原位"), "{err}");
+    assert_eq!(app.state().unwrap().preview_reads, reads + 1);
+}
+
+#[test]
+fn preview_cancel_signals_follow_switch_release_replace_and_invalidate() {
+    use std::sync::atomic::Ordering;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    fs::write(source.join("甲.txt"), "甲文件内容").unwrap();
+    fs::write(source.join("乙.txt"), "乙文件内容").unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    let a = scan
+        .items
+        .iter()
+        .find(|i| i.name == "甲.txt")
+        .unwrap()
+        .clone();
+    let job1 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    assert!(!job1.cancel.load(Ordering::Acquire));
+    // A new request cancels the previous reader task.
+    let job2 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    assert!(job1.cancel.load(Ordering::Acquire));
+    // Closing releases and cancels the active task.
+    app.preview_release(&a.id, &a.preview_version);
+    assert!(job2.cancel.load(Ordering::Acquire));
+    assert!(!app.preview_active());
+    // Whole-list invalidation (pause) cancels too.
+    let job3 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    app.pause(true).unwrap();
+    assert!(job3.cancel.load(Ordering::Acquire));
+    assert!(!app.preview_active());
+    app.pause(false).unwrap();
+    let scan = app.scan(0).unwrap();
+    let a = scan
+        .items
+        .iter()
+        .find(|i| i.name == "甲.txt")
+        .unwrap()
+        .clone();
+    // Replacing one plan cancels its preview task.
+    let job4 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let mut edit = Choice::original(a.id.clone());
+    edit.custom_name = Some("甲_新版.txt".into());
+    let a2 = app.customize(&edit).unwrap();
+    assert!(job4.cancel.load(Ordering::Acquire));
+    assert!(!app.preview_active());
+    // A late release of the retired item cannot cancel the newer preview.
+    let job5 = app.preview_begin(&a2.id, &a2.preview_version).unwrap();
+    app.preview_release(&a.id, &a.preview_version);
+    assert!(!job5.cancel.load(Ordering::Acquire));
+    assert!(app.preview_active());
+    app.preview_release(&a2.id, &a2.preview_version);
+    assert!(job5.cancel.load(Ordering::Acquire));
+    assert!(!app.preview_active());
+}
+
+#[test]
+fn preview_identity_tracks_path_and_full_stamp() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载");
+    fs::write(source.join("笔记.txt"), "第一版内容").unwrap();
+    fs::write(source.join("另一份.txt"), "另一份内容").unwrap();
+    start(&mut app, |c| c.read_content = true);
+    let scan = app.scan(0).unwrap();
+    let a = scan
+        .items
+        .iter()
+        .find(|i| i.name == "笔记.txt")
+        .unwrap()
+        .clone();
+    let b = scan
+        .items
+        .iter()
+        .find(|i| i.name == "另一份.txt")
+        .unwrap()
+        .clone();
+    assert!(!a.identity.is_empty() && !b.identity.is_empty());
+    assert_ne!(a.identity, b.identity);
+    // Unchanged file keeps identity across rescans even with new plan ids.
+    let scan = app.scan(0).unwrap();
+    let a2 = scan
+        .items
+        .iter()
+        .find(|i| i.name == "笔记.txt")
+        .unwrap()
+        .clone();
+    assert_eq!(a.identity, a2.identity);
+    assert_ne!(a.id, a2.id);
+    assert_ne!(a.preview_version, a2.preview_version);
+    // In-place edit keeps the object id but changes size/modified -> new identity.
+    let before = stamp(&source.join("笔记.txt")).unwrap();
+    fs::write(source.join("笔记.txt"), "第一版内容，被原地改写变长了").unwrap();
+    let after = stamp(&source.join("笔记.txt")).unwrap();
+    assert_eq!(before.object, after.object);
+    assert_ne!(before, after);
+    let scan = app.scan(0).unwrap();
+    let a3 = scan.items.iter().find(|i| i.name == "笔记.txt").unwrap();
+    assert_ne!(a3.identity, a2.identity);
+    // Same-path replacement changes the object id -> new identity.
+    let b_before = stamp(&source.join("另一份.txt")).unwrap();
+    fs::write(source.join("临时新件.tmp"), "替换后的另一份内容").unwrap();
+    fs::rename(source.join("临时新件.tmp"), source.join("另一份.txt")).unwrap();
+    let b_after = stamp(&source.join("另一份.txt")).unwrap();
+    assert_ne!(b_before.object, b_after.object);
+    let scan = app.scan(0).unwrap();
+    let b2 = scan.items.iter().find(|i| i.name == "另一份.txt").unwrap();
+    assert_ne!(b2.identity, b.identity);
 }

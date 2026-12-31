@@ -24,6 +24,23 @@ export function previewBlockedReason(item: Item, s: Snapshot) {
   return ''
 }
 
+// Carry a selection across a rescan only for the exact same unchanged file.
+// `identity` comes from the kernel (path key + full Stamp); missing or changed
+// identity (same-path replacement or in-place edit) never inherits selection.
+export function inheritSelection(
+  previous: string[],
+  items: Item[],
+  selectable: (item: Item) => boolean,
+) {
+  const identities = new Set(previous.filter(Boolean))
+  if (!identities.size) return new Set<string>()
+  return new Set(
+    items
+      .filter((item) => item.identity && identities.has(item.identity) && selectable(item))
+      .map((item) => item.id),
+  )
+}
+
 export function previewCaption(result: PreviewResult) {
   if (result.kind === 'text') {
     const encoding = result.encoding || 'UTF-8'
