@@ -201,6 +201,73 @@
   .shots img { display: block; width: 100%; height: auto; }
   .shots figcaption { padding: 8px 12px; font-size: 12.5px; color: var(--gray); }
 
+  /* 验收示例保持 900 × 630 的内容坐标，缩放展示，不改变样例的断点。 */
+  section[id] { scroll-margin-top: 78px; }
+  #acceptance { padding-bottom: 34px; }
+  .review-bar, .review-controls, .review-modes { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .review-bar { justify-content: space-between; margin: 18px 0 13px; gap: 12px; }
+  #acceptance button { font: inherit; font-size: 13px; border: 1px solid transparent; cursor: pointer; border-radius: 8px; min-height: 35px; padding: 6px 12px; color: #555b6b; background: white; }
+  #acceptance button:hover { background: var(--pale); color: var(--blue); }
+  #acceptance button:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  #acceptance button[aria-pressed="true"] { background: var(--ink); color: white; }
+  #acceptance .review-modes button { border-color: #dadde5; }
+  #acceptance .review-modes button[aria-pressed="true"] { background: #f3f7ff; border-color: #c6d4ff; color: var(--blue); }
+  #acceptance button[data-mode="reject"][aria-pressed="true"] { background: #fff4ef; border-color: #f1c3b4; color: #ab341f; }
+  .review-grid { display: grid; grid-template-columns: minmax(0, 1fr) 238px; gap: 24px; align-items: start; }
+  .review-shot { position: relative; overflow: hidden; aspect-ratio: 10 / 7; outline: 1px solid var(--line); border-radius: 13px; background: white; }
+  .review-shot.zoomed { overflow: auto; overscroll-behavior: contain; }
+  .review-shot:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  #acceptance .review-zoom { font-size: 12.5px; margin-left: 4px; border-color: #dadde5; }
+  .review-window { position: absolute; width: 900px; height: 630px; transform-origin: top left; font-weight: 500; background: white; color: var(--ink); overflow: hidden; }
+  .review-window .brand { position: absolute; top: 18px; left: 31px; font-size: 27px; }
+  .review-chrome { position: absolute; right: 26px; top: 20px; display: flex; align-items: center; gap: 20px; }
+  .review-window svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+  .review-chrome svg { width: 17px; height: 17px; }
+  .review-view { position: absolute; top: 61px; left: 31px; font-size: 13px; }
+  .review-view span { color: #8c929e; margin-left: 16px; }
+  #example-ring { position: absolute; top: 48px; left: 217px; width: 466px; height: 466px; }
+  .review-hub { position: absolute; left: 350px; top: 181px; width: 200px; height: 200px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; }
+  .review-hub > span { display: inline-flex; gap: 7px; align-items: center; font-size: 14px; }
+  .review-hub b { font-size: 62px; line-height: 1.15; letter-spacing: -0.055em; font-variant-numeric: tabular-nums; font-weight: 765; }
+  .review-hub em { font-size: 18px; color: #595f70; }
+  .review-hub small { margin-top: 12px; font-size: 14px; }
+  .review-spoke { position: absolute; display: flex; align-items: center; font-size: 17px; gap: 7px; }
+  .review-spoke b { color: #62697a; font-weight: 500; font-variant-numeric: tabular-nums; min-width: 11px; }
+  .review-spoke i { width: 19px; height: 1px; background: currentColor; position: relative; }
+  .review-spoke i::after { content: ""; background: currentColor; height: 6px; width: 6px; border-radius: 100%; position: absolute; right: 0; top: -2.5px; }
+  .review-spoke.right i { order: -1; transform: rotate(180deg); }
+  .review-receipt { position: absolute; top: 512px; left: 135px; width: 630px; text-align: center; line-height: 1.5; font-size: 16px; }
+  .review-receipt strong { display: inline-flex; align-items: baseline; max-width: 560px; gap: 10px; font-weight: 570; white-space: nowrap; }
+  .review-receipt .object { overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+  .review-receipt .outcome { flex: none; }
+  .review-receipt .outcome:empty { display: none; }
+  .review-receipt p { color: #555b6b; font-size: 14px; margin-top: 5px; }
+  .review-receipt em { color: var(--blue); margin-left: 12px; }
+  .review-guide { position: absolute; left: 144px; top: 501px; width: 612px; padding: 8px 16px; border-radius: 12px; background: #f5f8ff; color: #2346be; font-size: 13px; text-align: center; }
+  .review-foot { position: absolute; bottom: 22px; left: 31px; right: 31px; display: flex; justify-content: space-between; color: #555b6b; font-size: 13px; }
+  .review-window[data-fault="crowded"] .review-receipt { top: 435px; }
+  .review-window[data-fault="clip"] .outcome { max-width: 31px; overflow: hidden; text-overflow: ellipsis; }
+  .review-window[data-fault="clip"] .review-receipt strong { max-width: 480px; }
+  .review-note { padding: 17px 0 0; border-top: 2px solid var(--ink); }
+  .review-note h3 { font-size: 20px; margin: 10px 0; color: var(--ink); line-height: 1.42; letter-spacing: -0.02em; }
+  .review-note p { font-size: 14px; color: #515868; line-height: 1.8; }
+  .review-note .review-label { font-size: 12px; color: #07824d; font-weight: 600; }
+  .review-note .review-label.reject { color: #ab341f; }
+  .review-note .review-test { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 20px; }
+  .review-test b { display: block; color: var(--ink); margin-bottom: 5px; }
+  .review-grid figcaption { color: var(--gray); font-size: 12.5px; padding-top: 11px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 5px; }
+  .review-grid figcaption a { text-decoration: none; }
+  @media (max-width: 925px) {
+    .review-grid { grid-template-columns: 1fr; gap: 16px; }
+    .review-note { padding-top: 12px; }
+    .review-note .review-test { margin-top: 10px; padding-top: 8px; }
+  }
+  @media (max-width: 550px) {
+    #acceptance button { padding: 6px 8px; }
+    .review-controls { display: grid; width: 100%; grid-template-columns: repeat(5, 1fr); gap: 3px; }
+    #acceptance .review-controls button { padding: 6px 0; font-size: 12px; }
+  }
+
   footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 13px; color: var(--gray); display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between; }
 
   @media (max-width: 720px) {
@@ -221,18 +288,76 @@
     <span class="sigil">离线预览</span>
     <span class="split"></span>
     <nav>
-      <a href="#color">色彩</a><a href="#type">字体</a><a href="#shape">形状</a><a href="#ring">圆环</a>
+      <a href="#acceptance">验收</a><a href="#color">色彩</a><a href="#type">字体</a><a href="#shape">形状</a><a href="#ring">圆环</a>
       <a href="#compo">组件</a><a href="#motion">动效</a><a href="#dont">禁止</a>
     </nav>
   </header>
 
   <div class="hero">
     <h1>拾序 · Sift<br />视觉语言规范</h1>
-    <p>白底、单色文字，只让颜色表意。圆环是唯一的图形主角，其余界面是档案式的列表与发丝分隔线。下面的数值都取自 <span class="mono">src/style.css</span>、<span class="mono">src/ui.tsx</span>、<span class="mono">src/Ring.tsx</span> 与 <span class="mono">public/mark.svg</span>。</p>
+    <p>不点圆环，能看出拾序在做什么、原件在哪里、下一步要不要自己决定吗？先用同一批状态对照布局和文案，再查颜色、字体与组件。</p>
     <div class="meta">
-      <span>版本 1.0.0</span><span>2026-12-30</span><span>配套文档：视觉语言规范.md</span><span>单文件，无需联网</span>
+      <span>1.1 界面验收</span><span>2026-12-31</span><span>1.0 视觉基线</span><span>离线可用</span>
     </div>
   </div>
+
+  <section id="acceptance">
+    <h2>在同一个窗口里对照</h2>
+    <p class="lead">切换场景，再切换「参考」和「退回」。圆环下方留给一件事。引导可以让位，文件的真实状态必须看得见。</p>
+    <div class="review-bar">
+      <div class="review-controls" role="group" aria-label="验收场景">
+        <button type="button" data-scene="ready" aria-pressed="true">新手引导</button>
+        <button type="button" data-scene="waiting" aria-pressed="false">长文件名</button>
+        <button type="button" data-scene="copied" aria-pressed="false">新旧任务</button>
+        <button type="button" data-scene="stopped" aria-pressed="false">来源中断</button>
+        <button type="button" data-scene="undo" aria-pressed="false">部分撤销</button>
+      </div>
+      <div class="review-modes" role="group" aria-label="对照版本">
+        <button type="button" data-mode="pass" aria-pressed="true">参考</button>
+        <button type="button" data-mode="reject" aria-pressed="false">退回</button>
+        <button type="button" class="review-zoom" aria-controls="review-shot">原寸查看</button>
+      </div>
+    </div>
+    <div class="review-grid">
+      <figure>
+        <div class="review-shot" id="review-shot">
+          <div class="review-window" role="img" aria-label="首次启用后的首页布局示意">
+            <div class="brand">Sift<i></i><em>拾序</em></div>
+            <div class="review-chrome">
+              <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.8"/><path d="m17 17 5 5"/></svg>
+              <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2.7 6.5M3 4v8h7M12 7v5l4 2"/></svg>
+              <svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+              <svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+              <svg viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></svg>
+            </div>
+            <div class="review-view">文件类型<span>资料分组</span></div>
+            <canvas id="example-ring" aria-hidden="true"></canvas>
+            <div class="review-hub">
+              <span><i class="led"></i><span id="review-state"></span></span>
+              <b id="review-number"></b><em id="review-unit"></em><small id="review-action"></small>
+            </div>
+            <div class="review-receipt">
+              <strong><span class="object"></span><span class="outcome"></span></strong>
+              <p><span></span><em></em></p>
+            </div>
+            <div class="review-guide" hidden>
+              <b>没有旧文件，准备好接收新下载　　用样本体验　　跳过引导</b><br>
+              新下载会按自动范围整理。等待 5 分钟，观察到下载完成并复查通过后才会移动。
+            </div>
+            <div class="review-foot"><span>原件保护</span><span id="review-link"></span></div>
+          </div>
+        </div>
+        <figcaption><span>900 × 630 · 布局示意，窗口内操作仅作展示</span><a href="视觉语言规范.md">查看实测截图与完整标准 ↗</a></figcaption>
+      </figure>
+      <aside class="review-note" aria-live="polite" aria-atomic="true">
+        <div class="review-label"></div>
+        <h3></h3>
+        <p class="review-why"></p>
+        <p class="review-test"><b>复测方法</b><span></span></p>
+      </aside>
+    </div>
+    <noscript>请启用 JavaScript 切换示例，或直接阅读配套 Markdown 中的实测截图。</noscript>
+  </section>
 
   <section id="color">
     <h2>一 · 色彩</h2>
@@ -487,7 +612,7 @@
       <div>不给卡片、列表行加投影，不叠加第二层强调色。</div>
       <div>不引入 <span class="mono">lucide-react</span> 以外的图标库，不混用实心图标。</div>
       <div>不用颜色代替文字说明状态，不靠 hover 才能看清关键信息。</div>
-      <div>不动效就不接 <span class="mono">prefers-reduced-motion</span>，不写 <span class="mono">--ease</span> 之外的自定义曲线。</div>
+      <div>新增动效同时响应 <span class="mono">prefers-reduced-motion</span> 和应用内「减少动态效果」，沿用 <span class="mono">--ease</span>。</div>
       <div>不在规范外新增色值、圆角、字号档位；确需新增先补进 Markdown 第 2–5 节。</div>
     </div>
   </section>
@@ -500,10 +625,6 @@
 
 <script>
 (function () {
-  var canvas = document.getElementById('ringCanvas');
-  if (!canvas) return;
-  var ctx = canvas.getContext('2d');
-  if (!ctx) return;
   var palette = ['#1046ff','#00c663','#b43cff','#ff4237','#ff8700','#00c2af','#ffcf00','#333946','#7133fc'];
   // 与 src/Ring.tsx 相同的四层分段：每层按 spans 映射到类别
   var spans = [
@@ -523,7 +644,9 @@
   var baseH = [19,22,19,12];
   var baseW = [3.05,2.8,2.35,1.95];
   var seed = function (i) { var n = Math.sin(i * 2341.59 + 12.1) * 6251.14; return n - Math.floor(n); };
-  function draw() {
+  function draw(canvas, withProgress) {
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return;
     var w = canvas.clientWidth || 480;
     var dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = Math.round(w * dpr);
@@ -572,6 +695,7 @@
         }
       }
     }
+    if (!withProgress) return;
     // 进度内轨：两条弧线与端点圆点
     ctx.globalAlpha = 1;
     ctx.lineCap = 'round';
@@ -592,8 +716,131 @@
     ctx.arc(187 * Math.cos(end), 187 * Math.sin(end), 4, 0, Math.PI * 2);
     ctx.fill();
   }
-  draw();
-  window.addEventListener('resize', draw);
+  function drawExamples() {
+    draw(document.getElementById('ringCanvas'), true);
+    draw(document.getElementById('example-ring'), false);
+  }
+  drawExamples();
+  window.addEventListener('resize', drawExamples);
+})();
+
+// 两组示例使用同一份业务事实，切换时只改变表达和布局。
+(function () {
+  const panel = document.getElementById('acceptance');
+  const find = selector => panel.querySelector(selector);
+  const screen = find('.review-window');
+  const text = (selector, value) => { find(selector).textContent = value; };
+  const icons = [
+    ['文档', '#194dff', 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8L14 2Zm0 0v6h6M8 13h8M8 17h6'],
+    ['图片', '#00b95a', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm-1 17L15 9l6 6M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z'],
+    ['视频', '#b737ff', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM10 8v8l6-4-6-4Z'],
+    ['软件', '#fa493e', 'm12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5M12 12v10'],
+    ['音乐', '#ff8200', 'M9 18V5l12-3v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm12-3a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'],
+    ['其他', '#00b8ac', 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
+  ];
+  const counters = icons.map(([label, color, path], i) => {
+    const item = document.createElement('span');
+    const row = i % 3;
+    item.className = 'review-spoke' + (i > 2 ? ' right' : '');
+    item.style.top = [148, 268, 389][row] + 'px';
+    item.style[i > 2 ? 'left' : 'right'] = (row === 1 ? 659 : 637) + 'px';
+    item.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + path + '"/></svg>' + label + '<b>0</b><i></i>';
+    item.firstElementChild.style.color = item.lastElementChild.style.color = color;
+    screen.appendChild(item);
+    return item.querySelector('b');
+  });
+  const live = ['正在观察', 0, '已归档', '自动范围 ↗', '#09c84c'];
+  const examples = {
+    ready: {
+      hub: live, foot: '存量预览', count: 0, fault: 'crowded',
+      receipt: ['已准备接收新下载', '', '下载 · 图片、视频、音乐', '用样本体验 ↗'],
+      rejected: ['已准备好接收新文件', '', '尽量自动 · 图片、视频、音乐 · 等待 5 分钟', '查看自动程度和适用范围 ↗'],
+      good: ['把引导放进回执', '空目录只需要交代接收范围和一个体验入口。有新任务时，这个位置留给任务，教学进度保留。'],
+      bad: ['同一件事说了三遍', '新增教学卡把回执顶进刻度。即使字号、圆角和蓝色都符合基线，重叠和重复提示仍须返修。'],
+      test: '从空目录启用，再加入新下载。观察引导让位的过程，量最下方实心刻度与回执的间距，至少留 8 CSS px。'
+    },
+    waiting: {
+      hub: ['正在观察', 0, '已归档', '查看进度 ↗', '#09c84c'], foot: '等待复查 1', count: 0, fault: 'clip',
+      receipt: ['项目验收材料与会议纪要_内部修订版_请复核原件和最终归档去向_2026年12月.pdf', '仍在原位', '约 42 秒后复查', ''],
+      good: ['让文件名先收缩', '文件名可以进详情看全。「仍在原位」要完整显示，用户才能确认等待期间文件没有被移走。'],
+      bad: ['「仍…」没有说明结果', '可收缩区域分配错了。完整的状态虽然还在页面代码里，屏幕上已经读不到，查找文本的测试却可能通过。'],
+      test: '用一份超长中文名的下载文件进入等待期。检查状态文字的实际显示宽度，再用键盘进入详情核对全名。'
+    },
+    copied: {
+      hub: ['正在观察', 1, '已归档', '整理历史 ↗', '#09c84c'], foot: '待核对 1', count: 1,
+      receipt: ['报名表 B.pdf', '仍在原位', '未观察到下载完成', '核对 B ↗'],
+      rejected: ['报名表 A.pdf', '已归档', '文档 / 报名', '定位文件 ↗'],
+      good: ['让新问题先出现', 'A 已移动，B 是直接复制的文件。保留归档总数，把回执让给仍需处理的 B。'],
+      bad: ['真实的旧消息也会误导', '用户刚放入 B，却只看到 A 的成功回执。即使两处数字都准确，也没有解释眼前这份文件为什么没动。'],
+      test: '分别按 A 成功后复制 B、先复制 B 再完成 A 两种顺序回放。进入待核对项后都要能找到 B。'
+    },
+    stopped: {
+      hub: ['来源不可用', 1, '等待复查', '检查来源 ↗', '#ab680a'], foot: '待核对 1', count: 0,
+      wrongHub: ['自动整理中', 0, '已归档', '查看存量 ↗', '#09c84c'],
+      receipt: ['下载目录无法访问', '', '恢复访问后重新核对', ''],
+      rejected: ['已恢复自动整理', '', '下载目录无法访问', '检查目录 ↗'],
+      good: ['恢复成功后再亮绿灯', '环心保留中断原因和待办数。恢复操作只是请求，重新核验来源后才能改变运行状态。'],
+      bad: ['两个区域互相矛盾', '来源仍不可用，环心却宣布自动整理中。排版没有重叠，信息仍然不合格。'],
+      test: '断开测试来源，点击恢复但保持来源离线。核对环心、回执、通知和实际监听状态，再恢复访问。'
+    },
+    undo: {
+      hub: ['撤销未完成', 2, '原名被占用', '查看冲突 ↗', '#ab680a'], foot: '整理历史', count: 2,
+      wrongHub: ['已完成', 3, '已恢复', '查看历史 ↗', '#09c84c'],
+      receipt: ['已恢复 1 份', '', '另 2 份仍在归档目录，未覆盖同名文件', ''],
+      rejected: ['已撤销本批归档', '', '3 份文件', '查看历史 ↗'],
+      good: ['分别交代恢复与保留', '文件目前在哪里、为什么失败、从哪一条记录重试，都要能查到。关闭教学提示后，失败记录仍然存在。'],
+      bad: ['批次结束不等于全部成功', '有两份文件还在归档目录。按请求总数显示已恢复，会让用户到错误的目录里找文件。'],
+      test: '归档三份，给其中两份的原路径放入同名新文件。批量撤销、关闭报告、重启，逐项核对位置与重试结果。'
+    }
+  };
+  let scene = 'ready', mode = 'pass';
+  function render() {
+    const e = examples[scene], bad = mode === 'reject';
+    const [state, number, unit, action, color] = bad && e.wrongHub || e.hub;
+    const [file, outcome, why, link] = bad && e.rejected || e.receipt;
+    const [heading, note] = bad ? e.bad : e.good;
+    const label = bad ? '退回' : '参考';
+    screen.dataset.fault = bad ? e.fault || 'logic' : '';
+    screen.setAttribute('aria-label', [label, state, number + ' ' + unit, action, file, outcome, why, link, e.foot].join('，'));
+    find('.review-guide').hidden = !(bad && e.fault === 'crowded');
+    find('.review-hub .led').style.backgroundColor = color;
+    counters[0].textContent = e.count;
+    text('#review-state', state); text('#review-number', number); text('#review-unit', unit);
+    text('#review-action', action); text('#review-link', e.foot);
+    text('.review-receipt .object', file); text('.review-receipt .outcome', outcome);
+    text('.review-receipt p span', why); text('.review-receipt em', link);
+    text('.review-label', label + '  /  ' + (e.fault ? '布局与可读性' : '状态与操作'));
+    find('.review-label').classList.toggle('reject', bad);
+    text('.review-note h3', heading); text('.review-why', note); text('.review-test span', e.test);
+    for (const b of panel.querySelectorAll('[data-mode], [data-scene]')) {
+      b.setAttribute('aria-pressed', String(b.dataset.scene === scene || b.dataset.mode === mode));
+    }
+  }
+  const shot = find('.review-shot');
+  function fit() {
+    const zoom = shot.classList.contains('zoomed');
+    screen.style.transform = 'scale(' + (zoom ? 1 : shot.getBoundingClientRect().width / 900) + ')';
+    shot.scrollLeft = zoom ? (scene === 'waiting' ? 700 - shot.clientWidth * 0.8 : (900 - shot.clientWidth) / 2) : 0;
+    shot.scrollTop = zoom ? 630 - shot.clientHeight : 0;
+  }
+  panel.addEventListener('click', event => {
+    const b = event.target.closest('button');
+    if (!b) return;
+    if (b.classList.contains('review-zoom')) {
+      const zoom = shot.classList.toggle('zoomed');
+      shot.tabIndex = zoom ? 0 : -1;
+      b.textContent = zoom ? '适应窗口' : '原寸查看';
+      fit();
+      return;
+    }
+    scene = b.dataset.scene || scene;
+    mode = b.dataset.mode || mode;
+    render();
+    fit();
+  });
+  new ResizeObserver(fit).observe(shot);
+  fit();
+  render();
 })();
 </script>
 </body>
