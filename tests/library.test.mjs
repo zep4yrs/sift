@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { homeActivity, waitLabel } from '../src/homeStatus.ts'
 import assert from 'node:assert/strict'
 import {
   compileQuery,
@@ -196,7 +197,16 @@ const previewItem = (name, fields = {}) => ({
   remaining: 0,
   previewVersion: 'rev:1:obj',
   identity: 'ident-' + name,
-  insight: { title: '', origin: '', topic: '', evidence: '', bundle: '', suggestion: '', conflict: false, uncertain: false },
+  insight: {
+    title: '',
+    origin: '',
+    topic: '',
+    evidence: '',
+    bundle: '',
+    suggestion: '',
+    conflict: false,
+    uncertain: false,
+  },
   ...fields,
 })
 const previewSnap = (config = {}) => ({
@@ -210,23 +220,32 @@ test('preview stays collapsed behind explicit permission, format and state gates
   assert.match(previewBlockedReason(previewItem('说明.docx'), previewSnap()), /暂不支持预览此格式/)
   assert.match(previewBlockedReason(previewItem('照片.webp'), previewSnap()), /暂不支持预览此格式/)
   assert.match(previewBlockedReason(previewItem('照片.heic'), previewSnap()), /暂不支持预览此格式/)
-  assert.match(previewBlockedReason(previewItem('旅行.jpg', { state: 'protected', reason: '受保护' }), previewSnap()), /受保护对象/)
+  assert.match(
+    previewBlockedReason(previewItem('旅行.jpg', { state: 'protected', reason: '受保护' }), previewSnap()),
+    /受保护对象/,
+  )
   assert.match(previewBlockedReason(previewItem('下载中.pdf', { state: 'waiting' }), previewSnap()), /写入中/)
   assert.match(previewBlockedReason(previewItem('文件夹', { directory: true }), previewSnap()), /文件夹/)
-  assert.match(previewBlockedReason(previewItem('笔记.txt', { previewVersion: '' }), previewSnap()), /清单已更新/)
+  assert.match(
+    previewBlockedReason(previewItem('笔记.txt', { previewVersion: '' }), previewSnap()),
+    /清单已更新/,
+  )
 })
 test('preview captions describe text truncation, PDF first page and thumbnail side', () => {
   assert.equal(previewCaption({ kind: 'text', encoding: 'UTF-8' }), '文本 · UTF-8 · 已显示全文')
   assert.equal(
     previewCaption({ kind: 'text', encoding: 'GBK', truncated: true, limit: 32768 }),
-    '文本 · GBK · 只显示开头 32 KiB，后面内容没有读取',
+    '文本 · GBK · 只显示开头 32 KiB',
   )
-  assert.equal(previewCaption({ kind: 'pdf', width: 400, height: 533, pages: 2 }), 'PDF 首页 · 400 × 533 · 共 2 页，只渲染第 1 页')
   assert.equal(
-    previewCaption({ kind: 'image', width: 1280, height: 720 }),
-    '图片缩略图 · 1280 × 720 · 等比缩小，长边不超过 1280 像素',
+    previewCaption({ kind: 'pdf', width: 400, height: 533, pages: 2 }),
+    'PDF 首页 · 400 × 533 · 共 2 页',
   )
-  assert.equal(previewDataUrl({ kind: 'image', mime: 'image/png', data: 'AAAA' }), 'data:image/png;base64,AAAA')
+  assert.equal(previewCaption({ kind: 'image', width: 1280, height: 720 }), '图片缩略图 · 1280 × 720')
+  assert.equal(
+    previewDataUrl({ kind: 'image', mime: 'image/png', data: 'AAAA' }),
+    'data:image/png;base64,AAAA',
+  )
   assert.equal(previewDataUrl({ kind: 'pdf', mime: 'text/html', data: 'AAAA' }), 'data:image/png;base64,AAAA')
   assert.equal(previewDataUrl({ kind: 'text', text: 'no image' }), '')
 })
@@ -253,4 +272,37 @@ test('selection inheritance requires the same kernel identity and still-selectab
   assert.deepEqual([...next], ['new-unchanged'])
   assert.equal(inheritSelection([], after, selectable).size, 0)
   assert.equal(inheritSelection(['', 'missing'], after, selectable).size, 0)
+})
+
+test('one home activity yields to real work and still surfaces failed undo after skipping', () => {
+  const snapshot = {
+    active: true,
+    lab: false,
+    paused: false,
+    notices: [],
+    indexing: { phase: 'idle' },
+    guide: { step: 'empty_inbox', dismissed: false },
+    autoSort: { items: [], focus: { kind: 'idle' } },
+  }
+  const owner = (fields) => homeActivity({ ...snapshot, ...fields })
+  assert.equal(owner({ active: false }), 'example')
+  assert.equal(owner({}), 'guide')
+  assert.equal(owner({ indexing: { phase: 'running' } }), 'index')
+  for (const kind of ['waiting', 'writing', 'checking', 'blocked', 'conflict', 'scope']) {
+    assert.equal(owner({ autoSort: { items: [], focus: { kind } } }), 'automatic', kind)
+  }
+  const conflict = { step: 'conflict', dismissed: true }
+  assert.equal(owner({ guide: conflict }), 'recovery')
+  assert.equal(owner({ guide: conflict, paused: true }), 'automatic')
+  assert.equal(owner({ notices: ['source unavailable'] }), 'automatic')
+  const lab = {
+    lab: true,
+    guide: { step: 'lab_download', dismissed: false },
+    autoSort: { items: [{ stage: 'suggested' }], focus: { kind: 'blocked' } },
+  }
+  assert.equal(owner(lab), 'guide')
+  assert.equal(owner({ ...lab, guide: { step: 'archived', dismissed: false } }), 'automatic')
+  assert.equal(owner({ ...lab, paused: true }), 'automatic')
+  assert.equal(waitLabel(300), '5 分钟')
+  assert.equal(waitLabel(90), '90 秒')
 })

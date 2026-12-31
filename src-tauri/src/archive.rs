@@ -626,6 +626,7 @@ pub(crate) fn apply(
         size: plan.stamp.size,
         reverted: None,
         undo_error: String::new(),
+        undo_cause: None,
         undo_failed_at: None,
     };
     let mut rec = Record {
@@ -675,30 +676,29 @@ pub(crate) fn undo(
             && !checks.has_project(from.parent().unwrap(), to.parent()),
         "目录已成为工程，不能自动恢复"
     );
-    guard::absent(&to).context("原名被占用，两份文件都已保留")?;
+    guard::absent(&to).context(UndoCause::Occupied)?;
     let current = guard::regular(&from).context("原归档件已不在记录位置")?;
     ensure!(
         rec.entry.directory || !guard::has_companion(&from),
-        "归档后出现同名配套文件，保持原位"
+        UndoCause::Companion
     );
-    ensure!(current == rec.stamp, "归档后文件已被编辑或替换，保留现状");
+    ensure!(current == rec.stamp, UndoCause::Changed);
     if let Some(expected) = &rec.tree {
         ensure!(
             guard::tree_fingerprint(&from, &a.config)? == *expected,
-            "目录内部已变化，保留现状"
+            UndoCause::TreeChanged
         )
     }
     ensure!(
         rec.digest.is_none() || (a.config.read_content && a.config.mode != Mode::Rules),
-        "需要读取授权才能核对文件内容"
+        UndoCause::ReadPermission
     );
     let mut moving = Moving::lock(&from, &rec.stamp, rec.digest.is_some())?;
     if let Some(digest) = &rec.digest {
-        ensure!(moving.digest()? == *digest, "文件内容已变化，已停止恢复")
+        ensure!(moving.digest()? == *digest, UndoCause::DigestChanged)
     }
     rec.entry.status = "restoring".into();
-    rec.entry.undo_error.clear();
-    rec.entry.undo_failed_at = None;
+    rec.entry.clear_undo_failure();
     db.save(&rec).context(Interrupted)?;
     if let Err(e) = moving.rename(&to) {
         rec.entry.status = "moved".into();
@@ -708,16 +708,14 @@ pub(crate) fn undo(
     if !guard::stamp(&to).is_ok_and(|s| s == rec.stamp) || guard::absent(&from).is_err() {
         rec.entry.status = "conflict".into();
         rec.entry.note = "恢复后两端状态发生变化，需检查".into();
-        rec.entry.undo_error.clear();
-        rec.entry.undo_failed_at = None;
+        rec.entry.clear_undo_failure();
         db.finish(&rec, None).context(Interrupted)?;
         return Err(Interrupted.into());
     }
     rec.entry.status = "undone".into();
     rec.entry.reverted = Some(now());
     rec.entry.note.clear();
-    rec.entry.undo_error.clear();
-    rec.entry.undo_failed_at = None;
+    rec.entry.clear_undo_failure();
     db.finish(&rec, None).context(Interrupted)?;
     Ok(rec.entry)
 }

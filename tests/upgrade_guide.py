@@ -119,7 +119,7 @@ def verify(root, chromium, item, log):
         g = s["guide"]
         assert g["legacy"] is True and g["dismissed"] is True and g["status"] == "not_started", g
         assert not g["skipped"] and not g["completed"], g
-        expect(p.locator(".guide-card")).to_have_count(0)
+        expect(p.locator("main[data-guide-step]")).to_have_count(0)
         assert dst.read_text(encoding="utf-8") == "legacy history"
         assert not src.exists()
         assert (src.parent / "留在下载.txt").read_text(encoding="utf-8") == "stay"
@@ -139,8 +139,8 @@ def verify(root, chromium, item, log):
     p.on("pageerror", lambda e: errors.append(e.stack))
     button = lambda label: p.get_by_role("button", name=label, exact=True).first
     try:
-        expect(button("存量预览")).to_be_visible(timeout=13000)
-        expect(p.locator(".guide-card")).to_have_count(0)
+        expect(button("预览已有文件")).to_be_visible(timeout=13000)
+        expect(p.locator("main[data-guide-step]")).to_have_count(0)
         s = state(p)
         assert s["guide"]["legacy"] is True and s["guide"]["dismissed"] is True, s["guide"]
         assert s["guide"]["status"] == "not_started", s["guide"]
@@ -160,11 +160,11 @@ def verify(root, chromium, item, log):
         # Re-open from Settings > Preferences: guide appears, auth and history stay unchanged.
         button("设置").click()
         button("偏好").click()
-        expect(p.locator(".guide-pref")).to_contain_text("升级档案默认不弹出")
+        expect(p.locator(".guide-pref")).to_contain_text("已关闭")
         before = state(p)
         button("重新打开引导").click()
-        expect(p.locator(".guide-card")).to_have_attribute("data-guide-step", "restored", timeout=13000)
-        expect(p.locator(".guide-card")).to_contain_text("已恢复到「下载」")
+        expect(p.locator("main[data-guide-step]")).to_have_attribute("data-guide-step", "restored", timeout=13000)
+        expect(p.locator("main[data-guide-step]")).to_contain_text("已恢复到「下载」")
         after = state(p)
         assert after["guide"]["legacy"] is False and after["guide"]["dismissed"] is False, after["guide"]
         assert after["guide"]["status"] == "not_started", after["guide"]

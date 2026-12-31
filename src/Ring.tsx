@@ -47,7 +47,6 @@ type RingProps = {
   active?: Kind
   reduced: boolean
   paused?: boolean
-  focus?: Kind | null
   phase?: number
   motionKey?: string
   progress?: number
@@ -161,7 +160,6 @@ function build(spokes: Spoke[]) {
     width: number
     c: string
     fade: number
-    idx: number
     d: number
     layer: number
     dot: boolean
@@ -206,7 +204,6 @@ function build(spokes: Spoke[]) {
         height,
         width,
         fade,
-        idx,
         d,
         layer: band,
         dot: false,
@@ -224,7 +221,6 @@ function build(spokes: Spoke[]) {
           height: 2.8,
           width: 1.15 + seed(k),
           fade: 0.9,
-          idx,
           d,
           layer: 4,
           dot: true,
@@ -234,10 +230,10 @@ function build(spokes: Spoke[]) {
   }
   return rows
 }
-export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey, progress }: RingProps) {
+export function Ring({ spokes, reduced, paused, active, phase, motionKey, progress }: RingProps) {
   const el = useRef<HTMLCanvasElement>(null)
-  const opts = useRef({ focus, phase, active, paused, progress })
-  opts.current = { focus, phase, active, paused, progress }
+  const opts = useRef({ phase, active, paused, progress })
+  opts.current = { phase, active, paused, progress }
   const burst = useRef(0)
   useEffect(() => {
     burst.current = performance.now()
@@ -246,7 +242,7 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey,
   const repaint = useRef<() => void>(() => {})
   useEffect(() => {
     repaint.current()
-  }, [focus, progress, phase, active])
+  }, [progress, phase, active])
   const seedKey = spokes.map((s) => (s.count ?? 1) + s.kind).join('|')
   useEffect(() => {
     const canvas = el.current
@@ -273,9 +269,8 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey,
     function render(t: number) {
       if (!ctx || !canvas || !w || document.hidden) return
       const quiet = reduced || media.matches
-      const { focus, active, paused, phase, progress } = opts.current
-      const focusIdx = focus ? kinds.indexOf(focus) : -1,
-        activeIdx = active ? kinds.indexOf(active) : -1
+      const { active, paused, phase, progress } = opts.current
+      const activeIdx = active ? kinds.indexOf(active) : -1
       const time = quiet || paused ? 0 : t * 0.001
       const sweep = quiet || paused ? 1 : Math.min(1, (t - start) / 860)
       const event = (t - burst.current) / 1550
@@ -299,29 +294,25 @@ export function Ring({ spokes, reduced, paused, active, focus, phase, motionKey,
         const a = Math.sin(d * 0.069 - time * 1.38 + layer * 0.82)
         const q = Math.sin(d * 0.137 + time * 2.04 - layer * 0.55)
         const beat = Math.pow(0.5 + 0.5 * Math.sin(d * 0.05 - time * 1.18 - layer * 0.38), 5)
-        const metric =
-          focusIdx < 0 ? 0 : Math.exp(-Math.pow((((d - anchors[focusIdx] + 540) % 360) - 180) / 22, 2))
         const wave =
           quiet || event >= 1 || activeIdx < 0
             ? 0
             : Math.exp(-Math.pow((((d - anchors[activeIdx] + 540) % 360) - 180 - event * 145) / 15, 2)) *
               (1 - event)
         const grow = (a * 2.8 + q * 1.25 + beat * 8.6 + breathing * 1.4) * (layer >= 2 ? 1 : 0.72)
-        const h = (b.height + grow + metric * 10 + wave * 18) * (ease * 0.9 + 0.1)
+        const h = (b.height + grow + wave * 18) * (ease * 0.9 + 0.1)
         const r =
           b.base +
           Math.sin(time * 0.85 + layer * 0.66) * 2.1 +
           q * 1.5 +
           breathing * 2.4 +
-          metric * 2 +
           wave * 3 -
           (1 - ease) * 18
-        const emphasis = focusIdx === -1 || b.idx === focusIdx ? 1 : 0.37 + metric * 0.57
         const stepFade = phase == null ? 1 : 0.4 + 0.6 * Math.max(0.35, d < phase * 60 ? 1 : 0.28)
-        ctx.globalAlpha = Math.min(1, b.fade * (0.91 + 0.09 * beat) * emphasis * ease * stepFade)
+        ctx.globalAlpha = Math.min(1, b.fade * (0.91 + 0.09 * beat) * ease * stepFade)
         if (!b.dot) {
           ctx.strokeStyle = b.c
-          ctx.lineWidth = b.width * (0.97 + beat * 0.1 + metric * 0.22)
+          ctx.lineWidth = b.width * (0.97 + beat * 0.1)
           ctx.beginPath()
           ctx.moveTo(b.sn * r, -b.cs * r)
           ctx.lineTo(b.sn * (r + h), -b.cs * (r + h))
@@ -447,7 +438,19 @@ export function Orbit({
   progress?: number
 }) {
   const [hover, setHover] = useState<Kind | null>(null)
-  const focused = spokes.find((s) => s.kind === hover && s.label)
+  const [settled, settle] = useState<Kind | null>(null)
+  const [keyboard, setKeyboard] = useState<Kind | null>(null)
+  // Pointer movement only affects the nearby label, never canvas colours or the central controls.
+  useEffect(() => {
+    if (hover === null) return
+    const timer = window.setTimeout(() => settle(hover), 260)
+    return () => {
+      clearTimeout(timer)
+      settle(null)
+    }
+  }, [hover])
+  const target = keyboard ?? (settled === hover ? settled : null)
+  const focused = spokes.find((s) => s.kind === target && s.label)
   const current = focused?.overview
   function at(e: React.MouseEvent<HTMLDivElement>) {
     if (e.target !== e.currentTarget || progress != null) return null
@@ -469,6 +472,7 @@ export function Orbit({
       className={'orbit' + (inspect ? ' inspecting' : '')}
       onMouseMove={(e) => {
         if (e.target === e.currentTarget) setHover(at(e)?.kind ?? null)
+        else if (!(e.target as Element).closest('.spoke')) setHover(null)
       }}
       onMouseLeave={() => setHover(null)}
       onClick={(e) => {
@@ -481,7 +485,6 @@ export function Orbit({
         reduced={reduced}
         paused={paused}
         active={active}
-        focus={hover}
         motionKey={motionKey}
         progress={progress}
       />
@@ -490,43 +493,36 @@ export function Orbit({
           s.label && (
             <button
               key={s.kind}
-              className={'spoke pos-' + i + (hover === s.kind ? ' highlighted' : '')}
+              className={'spoke pos-' + i + (target === s.kind ? ' highlighted' : '')}
               style={{ '--ink': colors[s.kind] } as CSSProperties}
-              title={s.title ?? s.label}
+              aria-label={s.title ?? s.label + (s.count != null ? ' ' + s.count : '')}
+              title={s.overview ? undefined : s.title}
               onClick={() => open(s)}
               onMouseEnter={() => setHover(s.kind)}
               onMouseLeave={() => setHover(null)}
-              onFocus={() => setHover(s.kind)}
-              onBlur={() => setHover(null)}
+              onFocus={(e) => {
+                if (e.currentTarget.matches(':focus-visible')) setKeyboard(s.kind)
+              }}
+              onBlur={() => setKeyboard(null)}
             >
               <SubjectMark s={s} />
               <span>{s.label}</span>
               {s.sub && <small>{s.sub}</small>}
               {s.count != null && <b>{s.count.toLocaleString()}</b>}
               <i />
+              {inspect && current && focused === s && (
+                <span className="orbit-preview" aria-hidden="true">
+                  <span>
+                    {current.total} · {current.format}
+                  </span>
+                  <span>{current.recent}</span>
+                  <span>{current.place}</span>
+                </span>
+              )}
             </button>
           ),
       )}
       <section className="hub">{children}</section>
-      {inspect && current && focused && (
-        <div
-          className="orbit-preview"
-          key={focused.kind}
-          style={{ '--ink': colors[focused.kind] } as CSSProperties}
-          aria-hidden="true"
-        >
-          <div>
-            <SubjectMark s={focused} />
-            <strong>{focused.label}</strong>
-          </div>
-          <b>{focused.count?.toLocaleString()}</b>
-          <span>
-            {current.total} · {current.format}
-          </span>
-          <p>{current.recent}</p>
-          <small>{current.place}</small>
-        </div>
-      )}
     </div>
   )
 }

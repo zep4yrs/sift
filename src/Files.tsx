@@ -130,13 +130,24 @@ function SearchBox({
     </div>
   )
 }
-function undoAdvice(error: string) {
-  if (error.includes('原名被占用')) return '原位置已有同名文件。请先移开或改名占位文件，再重试撤销；两份文件不会被覆盖。'
-  if (error.includes('已被编辑') || error.includes('已被替换') || error.includes('内容已变化') || error.includes('已变化'))
-    return '归档后的文件内容已变化或已被替换。请先核对归档位置的内容，确认无误后再决定是否恢复。'
-  if (error.includes('需要读取授权')) return '核对文件内容需要开启本机内容读取权限。'
-  if (error.includes('配套文件')) return '归档位置出现了同名配套文件。请先核对并移开配套文件，再重试撤销。'
-  return '请先检查原位置与归档位置，保留两端文件，确认原因排除后再重试撤销。'
+function undoAdvice(cause: Entry['undoCause']) {
+  switch (cause) {
+    case 'occupied':
+      return '先核对两份文件。移开或改名占位文件后，可以重试撤销。'
+    case 'changed':
+    case 'tree_changed':
+    case 'digest_changed':
+      return '先核对归档位置的内容，保留现在的版本。'
+    case 'read_permission':
+      return '需要在设置中允许本机读取内容，才能核对归档件。'
+    case 'companion':
+      return '请先核对同名配套文件，避免把它们拆开。'
+    default:
+      return '请核对原位置和归档位置，排除原因后再重试。'
+  }
+}
+function needsReview(entry: Entry) {
+  return entry.status === 'conflict' || (entry.status === 'moved' && !!entry.undoError)
 }
 export function HistoryPage({
   s,
@@ -149,7 +160,7 @@ export function HistoryPage({
   refresh,
   notify,
 }: FileProps & { search?: boolean }) {
-  const interrupted = s.entries.filter((e) => e.status === 'conflict').length
+  const reviewCount = s.entries.filter(needsReview).length
   const [collection, setCollection] = useState(scope?.startsWith('group:') ? scope.slice(6) : '')
   const [directory, setDirectory] = useState(scope?.startsWith('dir:') ? scope.slice(4) : '')
   const [query, setQuery] = useState(
@@ -164,6 +175,9 @@ export function HistoryPage({
           ? scope
           : 'all',
   )
+  useEffect(() => {
+    if (filter === 'conflict' && reviewCount === 0) setFilter('all')
+  }, [filter, reviewCount])
   const [page, setPage] = useState(0)
   const [detail, setDetail] = useState<Entry | null>(null)
   const [selected, select] = useState<Set<string>>(new Set())
@@ -178,7 +192,7 @@ export function HistoryPage({
         if (directory && dirname(r.destination) !== directory) return false
         if (
           filter === 'conflict'
-            ? r.status !== 'conflict'
+            ? !needsReview(r)
             : filter === 'undone'
               ? r.status !== 'undone'
               : filter === 'moved'
@@ -210,7 +224,6 @@ export function HistoryPage({
         setDetail(result.status === 'cancelled' ? null : result)
         if (result.status === 'conflict') notify('仍无法确认唯一位置，已保留两端文件')
         else {
-          if (filter === 'conflict' && interrupted === 1) setFilter('all')
           notify(result.status === 'moved' ? '原文件在归档位置，已更新记录' : '原文件已回到原位，已更新记录')
         }
       },
@@ -256,7 +269,7 @@ export function HistoryPage({
             ['all', '全部'],
             ['moved', '已归档'],
             ['undone', '已撤销'],
-            ...(interrupted || filter === 'conflict' ? [['conflict', '需复核 ' + interrupted]] : []),
+            ...(reviewCount || filter === 'conflict' ? [['conflict', '需复核 ' + reviewCount]] : []),
           ].map(([v, label]) => (
             <button key={v} className={filter === v ? 'selected' : ''} onClick={() => setFilter(v)}>
               {label}
@@ -327,7 +340,7 @@ export function HistoryPage({
               heading={query ? '没有找到相符记录' : '这里还没有整理记录'}
               detail={
                 query
-                  ? '可以缩短关键词，或到存量预览中查看原文件。'
+                  ? '可以缩短关键词，或在「预览已有文件」中查找原件。'
                   : '完成归档后，原名和最终去向都会留在这里。'
               }
             >
@@ -342,8 +355,7 @@ export function HistoryPage({
                 <div
                   key={r.id}
                   className={
-                    'file-line history-grid ' +
-                    (selected.has(r.id) && r.status === 'moved' ? 'ticked' : '')
+                    'file-line history-grid ' + (selected.has(r.id) && r.status === 'moved' ? 'ticked' : '')
                   }
                 >
                   <button
@@ -353,16 +365,13 @@ export function HistoryPage({
                   >
                     <Checkmark on={selected.has(r.id) && r.status === 'moved'} />
                   </button>
-                  <button className="file-identity" onClick={() => setDetail(r)}>
+                  <button className="file-identity" title="查看归档记录" onClick={() => setDetail(r)}>
                     <KindIcon kind={r.kind} folder={r.directory} />
                     <span className="info-lines">
                       <strong title={basename(r.destination)}>{basename(r.destination)}</strong>
                       {failed ? (
-                        <small
-                          className="undo-failed-reason"
-                          title={'撤销未完成：' + r.undoError}
-                        >
-                          撤销未完成：{r.undoError}
+                        <small className="undo-failed-reason" title={'撤销未完成：' + r.undoError}>
+                          {r.undoError}
                         </small>
                       ) : (
                         <small>
@@ -373,7 +382,7 @@ export function HistoryPage({
                       )}
                     </span>
                   </button>
-                  <button className="line-path" onClick={() => locate(r)}>
+                  <button className="line-path" title="在资源管理器中定位" onClick={() => locate(r)}>
                     <PathText p={dirname(r.status === 'undone' ? r.source : r.destination)} s={s} />
                     <ArrowUpRight size={14} />
                   </button>
@@ -399,11 +408,7 @@ export function HistoryPage({
           )}
         </div>
         <div className="bottom-actions">
-          <span>
-            {liveIds.length
-              ? '选中了 ' + liveIds.length + ' 项'
-              : '点击文件名查看依据，点击去向在资源管理器中定位'}
-          </span>
+          <span>{liveIds.length > 0 && '选中了 ' + liveIds.length + ' 项'}</span>
           <Pager page={page} setPage={setPage} count={rows.length} />
           <div className="buttons">
             <button disabled={!liveIds.length} className="primary" onClick={() => undo(liveIds)}>
@@ -469,7 +474,7 @@ export function HistoryPage({
                   </>
                 )}
                 <dt>处理建议</dt>
-                <dd>{undoAdvice(detail.undoError)}</dd>
+                <dd>{undoAdvice(detail.undoCause)}</dd>
               </>
             )}
           </dl>
@@ -616,150 +621,152 @@ function ItemDetail({
       locate={() => task('', () => call('locate', { id: current.id, history: false }))}
       plan={
         <>
-      <dl className="details">
-        <dt>来源</dt>
-        <dd>
-          {readable(dirname(current.from), s)}
-          {!current.directory && ' · ' + bytes(current.size)}
-        </dd>
-        <dt>当前判断</dt>
-        <dd>{current.reason}</dd>
-        {current.insight.title && (
-          <>
-            <dt>识别标题</dt>
-            <dd>{current.insight.title}</dd>
-          </>
-        )}
-        {current.insight.tone && (
-          <>
-            <dt>封面主色</dt>
-            <dd>{current.insight.tone} · 仅供查找</dd>
-          </>
-        )}
-        {current.insight.origin && (
-          <>
-            <dt>本机识别</dt>
-            <dd>{current.insight.origin}</dd>
-          </>
-        )}
-        {current.insight.evidence && !current.reason.includes(current.insight.evidence) && (
-          <>
-            <dt>识别依据</dt>
-            <dd>{current.insight.evidence}</dd>
-          </>
-        )}
-        {current.group && (
-          <>
-            <dt>建议分组</dt>
-            <dd>{current.group}</dd>
-          </>
-        )}
-      </dl>
-      {canRead && !s.vision && (
-        <div className="deep-choice">
-          <div>
-            <b>标题看不清？</b>
-            <small>可选本机视觉复核，支持图片和扫描版 PDF。</small>
-          </div>
-          <button className="secondary" onClick={() => showModel(true)}>
-            <ScanText size={16} />
-            安装 GLM-OCR
-          </button>
-        </div>
-      )}
-      {installModel && <ModelInstaller installed={s.vision} close={() => showModel(false)} notify={notify} />}
-      {canRead && s.vision && !current.insight.origin.includes('GLM-OCR') && (
-        <div className="deep-choice">
-          <div>
-            <b>标题看不清？</b>
-            <small>用本机视觉模型重读首页上部，仅供核对。</small>
-          </div>
-          <button
-            className="secondary"
-            onClick={() => {
-              close()
-              deep(current)
-            }}
-          >
-            <ScanText size={16} />
-            GLM-OCR 复核
-          </button>
-        </div>
-      )}
-      {editable && (
-        <>
-          {!current.directory && (
-            <label className="field">
-              归档名称
-              <button
-                className="inline-link"
-                onClick={() => {
-                  setName(current.name)
-                  mark(true)
-                }}
-              >
-                保留原名
+          <dl className="details">
+            <dt>来源</dt>
+            <dd>
+              {readable(dirname(current.from), s)}
+              {!current.directory && ' · ' + bytes(current.size)}
+            </dd>
+            <dt>当前判断</dt>
+            <dd>{current.reason}</dd>
+            {current.insight.title && (
+              <>
+                <dt>识别标题</dt>
+                <dd>{current.insight.title}</dd>
+              </>
+            )}
+            {current.insight.tone && (
+              <>
+                <dt>封面主色</dt>
+                <dd>{current.insight.tone} · 仅供查找</dd>
+              </>
+            )}
+            {current.insight.origin && (
+              <>
+                <dt>本机识别</dt>
+                <dd>{current.insight.origin}</dd>
+              </>
+            )}
+            {current.insight.evidence && !current.reason.includes(current.insight.evidence) && (
+              <>
+                <dt>识别依据</dt>
+                <dd>{current.insight.evidence}</dd>
+              </>
+            )}
+            {current.group && (
+              <>
+                <dt>建议分组</dt>
+                <dd>{current.group}</dd>
+              </>
+            )}
+          </dl>
+          {canRead && !s.vision && (
+            <div className="deep-choice">
+              <div>
+                <b>标题看不清？</b>
+                <small>可选本机视觉复核，支持图片和扫描版 PDF。</small>
+              </div>
+              <button className="secondary" onClick={() => showModel(true)}>
+                <ScanText size={16} />
+                安装 GLM-OCR
               </button>
-              <input
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value)
-                  mark(true)
-                }}
-              />
-            </label>
+            </div>
           )}
-          <div className="form-grid">
-            <label>
-              接收位置
-              <select
-                value={target}
-                onChange={(e) => {
-                  setTarget(e.target.value)
-                  mark(true)
+          {installModel && (
+            <ModelInstaller installed={s.vision} close={() => showModel(false)} notify={notify} />
+          )}
+          {canRead && s.vision && !current.insight.origin.includes('GLM-OCR') && (
+            <div className="deep-choice">
+              <div>
+                <b>标题看不清？</b>
+                <small>用本机视觉模型重读首页上部，仅供核对。</small>
+              </div>
+              <button
+                className="secondary"
+                onClick={() => {
+                  close()
+                  deep(current)
                 }}
               >
-                {options.map((p) => (
-                  <option key={p} value={p}>
-                    {readable(p, s)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              子目录
-              <input
-                value={folder}
-                placeholder="可留空"
-                onChange={(e) => {
-                  setFolder(e.target.value)
-                  mark(true)
-                }}
-              />
-            </label>
-          </div>
-          <p className="target-preview">
-            <ArrowRight size={15} />
-            {readable(join(target, folder, name), s)}
-          </p>
-          {current.directory ? (
-            <p className="hint">
-              {checked && !hasChanged
-                ? '整目录预检通过。确认时还会再次检查内部结构。'
-                : '允许一次性检查内部名称和元数据。发现工程、软件、链接或受保护项时会停止，绝不拆开文件夹。'}
-            </p>
-          ) : current.insight.mediaFolder ? (
-            <p className="hint">音乐和照片的标签只用于本次建议，不会新增自动归档权限。</p>
-          ) : (
-            <button className="add-link" onClick={example}>
-              <Library size={16} />
-              {current.insight.bundle
-                ? `沿用「${current.insight.bundle}」这组文件的整理方式`
-                : '依据这份文件设置以后怎么归组'}
-            </button>
+                <ScanText size={16} />
+                GLM-OCR 复核
+              </button>
+            </div>
           )}
-        </>
-      )}
+          {editable && (
+            <>
+              {!current.directory && (
+                <label className="field">
+                  归档名称
+                  <button
+                    className="inline-link"
+                    onClick={() => {
+                      setName(current.name)
+                      mark(true)
+                    }}
+                  >
+                    保留原名
+                  </button>
+                  <input
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value)
+                      mark(true)
+                    }}
+                  />
+                </label>
+              )}
+              <div className="form-grid">
+                <label>
+                  接收位置
+                  <select
+                    value={target}
+                    onChange={(e) => {
+                      setTarget(e.target.value)
+                      mark(true)
+                    }}
+                  >
+                    {options.map((p) => (
+                      <option key={p} value={p}>
+                        {readable(p, s)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  子目录
+                  <input
+                    value={folder}
+                    placeholder="可留空"
+                    onChange={(e) => {
+                      setFolder(e.target.value)
+                      mark(true)
+                    }}
+                  />
+                </label>
+              </div>
+              <p className="target-preview">
+                <ArrowRight size={15} />
+                {readable(join(target, folder, name), s)}
+              </p>
+              {current.directory ? (
+                <p className="hint">
+                  {checked && !hasChanged
+                    ? '整目录预检通过。确认时还会再次检查内部结构。'
+                    : '允许一次性检查内部名称和元数据。发现工程、软件、链接或受保护项时会停止，绝不拆开文件夹。'}
+                </p>
+              ) : current.insight.mediaFolder ? (
+                <p className="hint">音乐和照片的标签只用于本次建议，不会新增自动归档权限。</p>
+              ) : (
+                <button className="add-link" onClick={example}>
+                  <Library size={16} />
+                  {current.insight.bundle
+                    ? `沿用「${current.insight.bundle}」这组文件的整理方式`
+                    : '依据这份文件设置以后怎么归组'}
+                </button>
+              )}
+            </>
+          )}
         </>
       }
       actions={
@@ -999,7 +1006,7 @@ export function ReviewPage({
       <div className="page-shell file-shell">
         <div className="files-title">
           <IconBtn icon={ArrowLeft} size={21} label="返回圆环" onClick={() => go('home')} />
-          <h1>{pending ? '待核对' : '存量预览'}</h1>
+          <h1>{pending ? '待核对' : '预览已有文件'}</h1>
           <span>{rows.length.toLocaleString()} 项</span>
           <SearchBox value={query} change={setQuery} placeholder="按名称、标题或分组查找" />
           {!pending &&

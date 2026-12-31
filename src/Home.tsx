@@ -1,3 +1,6 @@
+import { HomeCoach } from './HomeCoach'
+import { HomeReceipt } from './HomeReceipt'
+import { homeActivity } from './homeStatus'
 import { collections, reviewSummary } from './library'
 import { Steps } from './Batch'
 import { useEffect, useMemo, useState } from 'react'
@@ -8,7 +11,8 @@ import {
   readable,
   bytes,
   errText,
-  type AutoAction,
+  type AutoActionId,
+  type GuideActionId,
   type Entry,
   type Kind,
 } from './api'
@@ -27,14 +31,7 @@ import {
   Overlay,
   type AppProps,
 } from './ui'
-import {
-  ArrowDownToLine,
-  Clock3,
-  FlaskConical,
-  LogOut,
-  PackageOpen,
-  SlidersHorizontal,
-} from 'lucide-react'
+import { ArrowDownToLine, FlaskConical, LogOut } from 'lucide-react'
 
 type Props = AppProps & {
   history: (filter?: Kind | string) => void
@@ -78,10 +75,16 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
   const [allGroups, showGroups] = useState(false)
   const [match, matchGroups] = useState('')
   const [groupPage, setGroupPage] = useState(0)
-  const [scopeOpen, setScopeOpen] = useState(false)
+  const [hiddenTips, hideTip] = useState<Set<string>>(() => new Set())
+  const guide = s.guide
+  const activity = homeActivity(s)
+  const showGuide =
+    !guide.dismissed && (activity === 'guide' || activity === 'recovery' || activity === 'example')
+  const showTip = showGuide && !hiddenTips.has(guide.step) && !bounds
   const done = useMemo(() => s.entries.filter((e) => e.status === 'moved'), [s.entries])
   const latest = done[0]
   const auto = s.autoSort
+  const notice = s.notices.filter((n) => n !== auto?.halt?.reason).at(-1)
   const pending = useMemo(() => reviewSummary(s.inbox), [s.inbox])
   const waiting = s.inbox.find((i) => i.state === 'waiting')
   const activeWait = auto?.items.some((i) => ['writing', 'waiting', 'checking'].includes(i.stage))
@@ -92,12 +95,18 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
     return () => clearInterval(t)
   }, [s.active, activeWait, refresh])
   useEffect(() => {
-    if (s.active || s.config.reduceMotion || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    if (
+      s.active ||
+      showTip ||
+      s.config.reduceMotion ||
+      matchMedia('(prefers-reduced-motion: reduce)').matches
+    )
+      return
     const t = setInterval(() => {
       if (!document.hidden) setExample((old) => (old + 1) % examples.length)
     }, 6200)
     return () => clearInterval(t)
-  }, [s.active, s.config.reduceMotion])
+  }, [s.active, showTip, s.config.reduceMotion])
   const [exampleKind, from, to, path] = examples[example]
   const groups = useMemo(() => collections(done), [done])
   const shownGroups = useMemo(() => {
@@ -196,16 +205,17 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       try {
         await call('pause', { paused: next })
         await refresh()
-        notify(next ? '自动整理已暂停' : '已恢复自动整理')
+        if (!next) notify('已恢复自动整理')
       } catch (e) {
         await refresh().catch(() => {})
         notify(errText(e))
       }
     })
+  const interrupted = auto?.halt?.kind === 'interrupted'
   const pause = () => changePause(!s.paused)
-  const act = (id: string) => {
+  const act = (id: AutoActionId) => {
     if (id === 'preview_old') review()
-    else if (id === 'view_scope') setScopeOpen(true)
+    else if (id === 'view_scope') go('prefs')
     else if (id === 'adjust_scope') setup(1)
     else if (id === 'open_pending' || id === 'progress') go('pending')
     else if (id === 'resume') {
@@ -217,45 +227,32 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
     } else if (id === 'undo') {
       if (auto?.last) undo([auto.last.entryId])
     } else if (id === 'conflicts') history('conflict')
-    else if (id === 'review_folders') review('folders')
   }
-  const actionButton = (a: AutoAction, primary = false) => (
-    <button
-      key={a.id}
-      className={'plain auto-action' + (primary ? ' accent' : '')}
-      onClick={(e) => {
-        e.stopPropagation()
-        act(a.id)
-      }}
-    >
-      {a.label}
-      {primary && <ArrowRight size={14} />}
-    </button>
-  )
   const trySample = () =>
     task('投递样本', async () => {
       await call('inject')
       await refresh()
-      notify('已模拟下载 004.pdf，保留 10 秒后再归档')
     })
-  const guide = s.guide
-  // New files, pauses and global stop reasons own the home status slot.
-  // Conflicts and undo failures remain visible so they lead to review/history.
-  const autoNew =
-    !!auto &&
-    (auto.items.length > 0 ||
-      ['writing', 'waiting', 'checking', 'blocked', 'scope', 'conflict', 'stopped'].includes(
-        auto.focus.kind,
-      ))
-  const guideStopped = s.active && (s.paused || s.notices.length > 0 || !!auto?.halt)
-  const guideConflict = guide.step === 'conflict'
-  const labGuide = s.lab && guide.step === 'lab_download'
-  const showGuide =
-    !guide.dismissed &&
-    guide.step !== 'yield' &&
-    !guideStopped &&
-    (guideConflict || labGuide || !autoNew)
-  const guideOnly = showGuide && (guideConflict || labGuide)
+  const download = s.lab && s.sampleReady && activity === 'guide' && guide.step === 'lab_download'
+  const showPreview =
+    !s.lab &&
+    !latest &&
+    !pending.files &&
+    ((activity === 'guide' && ['preview_old', 'empty_inbox'].includes(guide.step)) ||
+      (activity === 'automatic' && (auto?.focus.kind === 'idle' || auto?.focus.kind === 'legacy')))
+  const previewButton = (
+    <button
+      className={showPreview ? 'receipt preview-existing' : 'subtle preview-existing'}
+      data-tip="existing"
+      onClick={() => review()}
+      aria-label="预览已有文件"
+    >
+      <ScanText size={18} />
+      预览已有文件
+      {!!auto?.legacyFiles && <span className="legacy-count">{auto.legacyFiles}</span>}
+      {showPreview && <ArrowUpRight size={16} />}
+    </button>
+  )
   const skipGuide = () =>
     task(
       '',
@@ -265,7 +262,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       },
       () => notify('已跳过新手引导，可在设置中重新打开'),
     )
-  const guideAct = (id: string) => {
+  const guideAct = (id: GuideActionId) => {
     if (id === 'open_preview') review()
     else if (id === 'try_lab') enter()
     else if (id === 'inject') void trySample()
@@ -285,8 +282,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
     } else if (id === 'undo') {
       if (guide.entryId) undo([guide.entryId])
     } else if (id === 'review_conflict') {
-      if (s.entries.some((e) => e.undoError)) history()
-      else history('conflict')
+      history('conflict')
     } else if (id === 'finish_guide') {
       void task(
         '',
@@ -298,39 +294,14 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       )
     }
   }
-  const guideCard = showGuide ? (
-    <div className={'guide-card step-' + guide.step} data-guide-step={guide.step}>
-      <div className="guide-head">
-        <strong>{guide.title}</strong>
-        <div className="guide-actions">
-          {guide.actions.map((a, i) => (
-            <button
-              key={a.id}
-              className={'plain guide-action' + (i === 0 ? ' accent' : '')}
-              onClick={() => guideAct(a.id)}
-            >
-              {a.label}
-            </button>
-          ))}
-          {guide.step !== 'restored' && (
-            <button className="plain guide-skip" onClick={() => void skipGuide()}>
-              跳过引导
-            </button>
-          )}
-        </div>
-      </div>
-      <span className="guide-detail">{guide.detail}</span>
-    </div>
-  ) : null
+  const skip = showGuide && guide.step !== 'restored' && (
+    <button className="subtle guide-skip" onClick={skipGuide}>
+      跳过引导
+    </button>
+  )
   const mode =
     auto?.caption ??
-    (s.paused
-      ? '已暂停'
-      : s.config.mode === 'preview'
-        ? '仅预览'
-        : s.waiting
-          ? '正在观察'
-          : '自动整理中')
+    (s.paused ? '已暂停' : s.config.mode === 'preview' ? '仅预览' : s.waiting ? '正在观察' : '自动整理中')
   const progress = s.indexing
   const indexing = progress.phase !== 'idle'
   const progressPct = progress.total ? Math.round((100 * progress.processed) / progress.total) : 0
@@ -343,12 +314,11 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
     }
     review()
   }
-  const focus = auto?.focus
-  const focusItem = focus?.itemId ? auto?.items.find((i) => i.id === focus.itemId) : undefined
-  const latestName = latest ? basename(latest.source) : ''
-  const latestTarget = latest ? basename(latest.destination) : ''
   return (
-    <main className={'home ' + (s.active ? 'live' : 'welcome') + (showGuide ? ' has-guide' : '')}>
+    <main
+      className={'home ' + (s.active ? 'live' : 'welcome')}
+      data-guide-step={showGuide ? guide.step : undefined}
+    >
       <div className="home-stage">
         <Orbit
           spokes={spokes}
@@ -367,17 +337,12 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
         >
           {!s.active ? (
             <div className="welcome-hub">
-              <div className="live-caption">
-                <i className="led" />
-                本机就绪
-              </div>
               <h1>让文件归位</h1>
-              <p>识别内容，自动命名与归组</p>
-              <button className="primary start" onClick={() => setup()}>
+              <button data-tip="setup" className="primary start" onClick={() => setup()}>
                 {s.draft ? '继续设置' : '开始设置'}
                 <ArrowRight size={18} />
               </button>
-              <button className="textlink try" onClick={enter}>
+              <button data-tip="sample" className="textlink try" onClick={enter}>
                 <FlaskConical size={15} />
                 用样本体验
               </button>
@@ -386,12 +351,19 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
             <div className="live-hub">
               <button
                 className={'live-caption ' + (s.paused ? 'resting' : '')}
-                onClick={pause}
-                title={s.paused ? '点击恢复' : '点击暂停'}
+                data-tip="watch"
+                onClick={interrupted ? () => history('conflict') : pause}
+                title={interrupted ? '核对记录' : s.paused ? '点击恢复' : '点击暂停'}
               >
                 <i className="led" />
                 {mode}
-                {s.paused ? <Play size={12} /> : <Pause className="hover-only" size={12} />}
+                {interrupted ? (
+                  <ArrowUpRight size={12} />
+                ) : s.paused ? (
+                  <Play size={12} />
+                ) : (
+                  <Pause className="hover-only" size={12} />
+                )}
               </button>
               <button
                 className={'total' + (indexing ? ' index-pct' : '')}
@@ -416,42 +388,38 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
                   {pending.decisions < pending.files ? <small>{pending.decisions} 次决定</small> : null}
                   <ArrowUpRight size={17} />
                 </button>
-              ) : (
-                <button className="attention" onClick={() => review()}>
-                  <ScanText size={17} />
-                  查看存量 <ArrowUpRight size={16} />
+              ) : showPreview ? (
+                <button className="attention" onClick={enter}>
+                  <FlaskConical size={16} />
+                  用样本体验
                 </button>
-              )}
+              ) : null}
             </div>
           )}
         </Orbit>
       </div>
-      <div
-        className={
-          'activity-zone' +
-          (s.active && auto?.focus.actions.length ? ' with-actions' : '') +
-          (showGuide ? ' has-guide' : '') +
-          (guideOnly ? ' guide-only' : '')
-        }
-      >
-        {!s.active ? (
-          showGuide ? (
-            guideCard
-          ) : (
-            <div key={example} className="receipt sample-example">
-              <div className="receipt-name">
-                <KindIcon kind={exampleKind} />
-                <span>{from}</span>
-                <ArrowRight size={17} />
-                <strong>{to}</strong>
-              </div>
-              <div className="receipt-path">
-                <small>示例</small>
-                {path}
-              </div>
+      <div className="activity-zone">
+        {activity === 'example' ? (
+          <div key={example} className="receipt sample-example">
+            <div className="receipt-name">
+              <KindIcon kind={exampleKind} />
+              <span>{from}</span>
+              <ArrowRight size={17} />
+              <strong>{to}</strong>
             </div>
-          )
-        ) : indexing ? (
+            <div className="receipt-path">
+              <small>示例</small>
+              {path}
+            </div>
+          </div>
+        ) : download ? (
+          <button className="receipt preview-existing" data-tip="download" onClick={trySample}>
+            <ArrowDownToLine size={18} />
+            模拟下载 D 卷
+          </button>
+        ) : showPreview ? (
+          previewButton
+        ) : activity === 'index' ? (
           <button className={'receipt index-status ' + progress.phase} onClick={openIndex}>
             <div className="receipt-name">
               <ScanText size={21} />
@@ -478,147 +446,37 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
                   : '存量文件保持原位'}
             </div>
           </button>
-        ) : auto && focus ? (
-          guideOnly ? null : (
-          <div className={'auto-zone ' + focus.kind} key={focus.kind + ':' + (focus.itemId ?? '') + ':' + focus.title}>
-            {focus.kind === 'done' && auto.last ? (
-              <div className="receipt auto-done">
-                <button
-                  className="receipt-body"
-                  onClick={() => act('locate')}
-                  title={'在资源管理器中定位 ' + auto.last.destination}
-                >
-                  <div className="receipt-name">
-                    <KindIcon kind={auto.last.kind} />
-                    {auto.last.name !== auto.last.destinationName ? (
-                      <>
-                        <span>{auto.last.name}</span>
-                        <ArrowRight size={16} />
-                        <strong>{auto.last.destinationName}</strong>
-                      </>
-                    ) : (
-                      <strong>{auto.last.destinationName}</strong>
-                    )}
-                  </div>
-                </button>
-                <div className="receipt-path">
-                  <span>已移入「{auto.last.place}」</span>
-                  <ArrowUpRight size={15} />
-                  {focus.actions.map((a) => actionButton(a))}
-                </div>
-              </div>
-            ) : (
-              <div className="receipt auto-status">
-                <div className="receipt-name">
-                  {focus.kind === 'writing' ||
-                  focus.kind === 'waiting' ||
-                  focus.kind === 'checking' ? (
-                    <Clock3 size={22} color="#ef8500" />
-                  ) : focus.kind === 'stopped' ? (
-                    <Pause size={20} />
-                  ) : focus.kind === 'scope' ? (
-                    <ScanText size={20} />
-                  ) : (
-                    <PackageOpen size={22} color="#164cff" />
-                  )}
-                  {focusItem ? (
-                    <>
-                      <strong>{focusItem.name}</strong>
-                      <span className="receipt-status">仍在原位</span>
-                    </>
-                  ) : (
-                    <strong>{focus.title}</strong>
-                  )}
-                </div>
-                <div className="receipt-path">
-                  <span title={focusItem ? focus.title + (focus.detail ? ' · ' + focus.detail : '') : focus.detail}>
-                    {focusItem ? focus.title : focus.detail}
-                    {focusItem && focus.detail ? ' · ' + focus.detail : ''}
-                  </span>
-                  {focus.actions.map((a, i) => actionButton(a, i === 0))}
-                </div>
-              </div>
-            )}
-          </div>
-          )
-        ) : latest ? (
-          <button
-            className="receipt"
-            key={latest.id}
-            onClick={() => locate(latest)}
-            title={'在资源管理器中定位 ' + latest.destination}
-          >
-            <div className="receipt-name">
-              <KindIcon kind={latest.kind} folder={latest.directory} />
-              <span>{latestName}</span>
-              {latestTarget !== latestName && (
-                <>
-                  <ArrowRight size={16} />
-                  <strong>{latestTarget}</strong>
-                </>
-              )}
-            </div>
-            <div className="receipt-path">
-              <span>{readable(dirname(latest.destination), s)}</span>
-              <ArrowUpRight size={15} />
-            </div>
-          </button>
         ) : (
-          <button className="receipt" onClick={() => review()}>
-            <div className="receipt-name">
-              <PackageOpen size={22} color="#164cff" />
-              <strong>已准备好接收新文件</strong>
-              <ArrowUpRight size={16} />
-            </div>
-            <div className="receipt-path">
-              {s.config.sources.map((p) => readable(p, s)).join(' · ')}
-            </div>
-          </button>
+          <HomeReceipt s={s} latest={latest} owner={activity} act={act} teach={guideAct} locate={locate} />
         )}
-        {s.active && guideCard}
       </div>
       <footer className="home-foot">
         {!s.active ? (
           <>
             <span className="quiet">
               <ShieldCheck size={18} />
-              本机处理 · 首次试跑只读
+              仅在本机处理
             </span>
-            <button className="subtle" onClick={() => setBounds(true)}>
-              哪些文件不会动
-              <ArrowUpRight size={15} />
-            </button>
+            <div className="foot-actions">
+              {skip}
+              <button className="subtle" onClick={() => setBounds(true)}>
+                哪些文件不会动 <ArrowUpRight size={15} />
+              </button>
+            </div>
           </>
         ) : (
           <>
-            <div className="foot-left">
-              {auto && (
-                <button
-                  className="subtle auto-scope-btn"
-                  onClick={() => setScopeOpen(true)}
-                  title={auto.scope.summary}
-                >
-                  <SlidersHorizontal size={18} />
-                  <span>自动整理范围：{auto.scope.summary}</span>
-                </button>
-              )}
-              {auto && auto.legacyFiles > 0 ? (
-                <button className="subtle auto-legacy-foot" onClick={() => act('preview_old')}>
-                  <PackageOpen size={17} />
-                  还有 {auto.legacyFiles} 份旧文件，确认后才会移动
-                </button>
-              ) : (
+            <div className="foot-actions">
+              {s.protectedDirs > 0 && (
                 <button className="subtle" onClick={() => review('folders')}>
-                  <ShieldCheck size={20} />
+                  <ShieldCheck size={18} />
                   {s.protectedDirs} 个文件夹保持原位
                 </button>
               )}
             </div>
             <div className="foot-actions">
-              <button className="subtle" onClick={() => review()} title="扫描来源中的已有文件">
-                <ScanText size={18} />
-                存量预览
-              </button>
+              {skip}
+              {!showPreview && previewButton}
               {latest && (
                 <button className="subtle" onClick={() => undo(lastBatch.map((i) => i.id))}>
                   <Undo2 size={18} />
@@ -646,7 +504,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       )}
       {s.lab && (
         <div className="lab-tools">
-          {s.sampleReady && !(showGuide && guide.step === 'lab_download') && (
+          {s.sampleReady && !download && (
             <button className="plain" onClick={trySample}>
               <ArrowDownToLine size={16} />
               模拟下载 D 卷
@@ -658,12 +516,12 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
           </button>
         </div>
       )}
-      {s.notices.length > 0 && (
+      {notice && (
         <button
           className="notice-bar"
           onClick={() => (s.entries.some((e) => e.status === 'conflict') ? history('conflict') : go('prefs'))}
         >
-          {s.notices.at(-1)}
+          {notice}
           <ArrowUpRight size={15} />
         </button>
       )}
@@ -703,88 +561,8 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
           </div>
         </Overlay>
       )}
-      {scopeOpen && auto && (
-        <Overlay wide title="哪些文件允许自动整理" close={() => setScopeOpen(false)}>
-          <p className="dialog-copy">{auto.scope.summary}</p>
-          {auto.halt && <p className="auto-halt">{auto.halt.reason}</p>}
-          <dl className="details">
-            <dt>自动程度</dt>
-            <dd>
-              {auto.scope.modeName}
-              {auto.scope.autoAllowed ? '' : ' · 当前只生成建议'}
-            </dd>
-            <dt>监听来源</dt>
-            <dd>
-              {auto.scope.sources.length
-                ? auto.scope.sources.map((src) => (
-                    <span className="scope-source" key={src.path}>
-                      <i className={'led ' + (!src.watching ? 'disabled' : '')} />
-                      {src.name} · {src.watching ? '正在监听' : src.reason || '未监听'}
-                    </span>
-                  ))
-                : '没有来源'}
-            </dd>
-            <dt>自动移动的类型</dt>
-            <dd>
-              {auto.scope.autoKinds.length
-                ? auto.scope.autoKinds.map((k) => labels[k]).join('、')
-                : '没有开启自动移动的类型'}
-            </dd>
-            <dt>只生成建议的类型</dt>
-            <dd>
-              {auto.scope.suggestKinds.length
-                ? auto.scope.suggestKinds.map((k) => labels[k]).join('、')
-                : '无'}
-            </dd>
-            <dt>归组样例</dt>
-            <dd>
-              {auto.scope.topics.length
-                ? auto.scope.topics.map((t) => (
-                    <span className="scope-topic" key={t.anchor}>
-                      {t.anchor}（{t.extensions}）→ {readable(t.root, s)} / {t.folder}
-                      {t.rename ? ' · 自动改名' : ''}
-                    </span>
-                  ))
-                : '未生效'}
-            </dd>
-            <dt>等待时间</dt>
-            <dd>
-              {auto.scope.graceSecs < 60
-                ? auto.scope.graceSecs + ' 秒'
-                : auto.scope.graceSecs / 60 + ' 分钟'}
-              ，到期后重新检查文件、目标和权限
-            </dd>
-            <dt>执行条件</dt>
-            <dd>
-              <ul className="scope-conditions">
-                {auto.scope.conditions.map((c, i) => (
-                  <li key={i}>{c}</li>
-                ))}
-              </ul>
-            </dd>
-          </dl>
-          <div className="actions">
-            <button
-              className="secondary"
-              onClick={() => {
-                setScopeOpen(false)
-                setup(1)
-              }}
-            >
-              调整去向与授权
-            </button>
-            <button
-              className="primary"
-              onClick={() => {
-                setScopeOpen(false)
-                setup(2)
-              }}
-            >
-              调整自动程度
-              <ArrowRight size={15} />
-            </button>
-          </div>
-        </Overlay>
+      {showTip && (
+        <HomeCoach key={guide.step} s={s} dismiss={() => hideTip((old) => new Set(old).add(guide.step))} />
       )}
       {bounds && (
         <Overlay title="这些文件会留在原位" close={() => setBounds(false)}>
@@ -792,7 +570,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
             <dt>文件夹</dt>
             <dd>默认只看所选位置的第一层。工程和软件不拆开，普通文件夹要经过单独预检与确认才可整体移动。</dd>
             <dt>旧文件</dt>
-            <dd>首次启用不会搬走以前的文件。可以在存量预览里核对后再整理。</dd>
+            <dd>首次启用不会搬走以前的文件。可用「预览已有文件」核对后再整理。</dd>
             <dt>新下载</dt>
             <dd>完成下载后会留出使用时间。遇到占用、同名、跨盘或不明确的归属时，保留原位。</dd>
             <dt>回收站</dt>

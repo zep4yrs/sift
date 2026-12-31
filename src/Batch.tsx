@@ -163,17 +163,7 @@ type SummaryRow = Pick<Item, 'id' | 'directory' | 'kind' | 'size'> & {
   to: string
   item?: Item
 }
-function CommitDetail({
-  item,
-  s,
-  task,
-  close,
-}: {
-  item: Item
-  s: Snapshot
-  task?: Task
-  close: () => void
-}) {
+function CommitDetail({ item, s, task, close }: { item: Item; s: Snapshot; task?: Task; close: () => void }) {
   const locate = () => {
     const work = () => call('locate', { id: item.id, history: false })
     if (task) void task('', work)
@@ -210,7 +200,6 @@ function CommitDetail({
               </>
             )}
           </dl>
-          <p className="hint">确认移动前可切换到「查看内容」只读预览原件，预览不会改动文件或整理方案。</p>
         </>
       }
       actions={

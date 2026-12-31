@@ -1,3 +1,4 @@
+import { waitLabel } from './homeStatus'
 import { useState } from 'react'
 import { ModelInstaller } from './ModelInstaller'
 import { Habits } from './Habits'
@@ -51,6 +52,7 @@ export function Prefs({
     initialTab === 'paths' || initialTab === 'protection' || initialTab === 'misc' ? initialTab : 'main',
   )
   const auto = s.autoSort
+  const alerts = s.notices.filter((n) => tab !== 'main' || n !== auto?.halt?.reason)
   const [notices, showNotices] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
   const c = s.config
@@ -94,7 +96,7 @@ export function Prefs({
       },
       () => {
         go('home')
-        notify('已重新打开新手引导，不会改动授权与归档历史')
+        notify('已重新打开新手引导')
       },
     )
   const guideStatus =
@@ -102,11 +104,9 @@ export function Prefs({
       ? '已完成'
       : s.guide.status === 'skipped'
         ? '已跳过'
-        : s.guide.legacy
-          ? '升级档案默认不弹出'
-          : s.guide.dismissed
-            ? '已关闭'
-            : '未开始'
+        : s.guide.dismissed
+          ? '已关闭'
+          : '进行中'
   return (
     <section className="workspace">
       <div className="page-shell settings-shell">
@@ -134,9 +134,9 @@ export function Prefs({
           ))}
         </div>
         <div className="pane-scroll prefs-body" key={tab}>
-          {s.notices.length > 0 && (
+          {alerts.length > 0 && (
             <div className="alerts">
-              {s.notices.map((n, i) => (
+              {alerts.map((n, i) => (
                 <p key={i}>{n}</p>
               ))}
               <button
@@ -154,40 +154,18 @@ export function Prefs({
           )}
           {tab === 'main' && (
             <>
-              {auto && (
-                <div className="auto-summary">
-                  <div className="section-label">哪些文件允许自动整理</div>
-                  <p className="auto-scope-summary">{auto.scope.summary}</p>
-                  {auto.halt && (
-                    <p className="auto-halt">
-                      停止原因：{auto.halt.reason}
-                    </p>
-                  )}
-                  {auto.scope.sources.map((src) => (
-                    <div className="auto-source-row" key={src.path}>
-                      <i className={'led ' + (!src.watching ? 'disabled' : '')} />
-                      <strong>{src.name}</strong>
-                      <span>{src.watching ? '正在监听' : src.reason || '未监听'}</span>
-                    </div>
-                  ))}
-                  <p className="small-note">
-                    自动移动：
-                    {auto.scope.autoKinds.length
-                      ? auto.scope.autoKinds.map((k) => labels[k]).join('、')
-                      : '没有开启的类型'}
-                    {auto.scope.topics.length ? ` · ${auto.scope.topics.length} 条归组样例` : ''} ·
-                    下载完成后等待 {auto.scope.graceSecs} 秒并复查文件、目标和权限。
-                  </p>
-                </div>
-              )}
               <div className="switch-line">
                 <div>
-                  <strong>{s.paused ? '后台整理已暂停' : '已启用 · ' + modeNames[c.mode]}</strong>
-                  <p>
-                    监听 {c.sources.length} 个来源，下载完成后等待{' '}
-                    {c.graceSecs < 60 ? c.graceSecs + ' 秒' : c.graceSecs / 60 + ' 分钟'}
-                    。用户移回的文件不会被重复处理。
-                  </p>
+                  <strong>
+                    {auto?.halt
+                      ? auto.focus.title
+                      : s.paused
+                        ? '后台整理已暂停'
+                        : '已启用 · ' + modeNames[c.mode]}
+                  </strong>
+                  {auto?.halt && auto.halt.kind !== 'paused' && auto.halt.reason !== auto.focus.title && (
+                    <p>{auto.halt.reason}</p>
+                  )}
                 </div>
                 <button className="secondary" onClick={pause}>
                   {s.paused ? <Play size={16} /> : <Pause size={16} />}
@@ -198,7 +176,17 @@ export function Prefs({
                 <Settings2 />
                 <span className="info-lines">
                   <strong>自动程度与等待时间</strong>
-                  <small>{modeNames[c.mode]} · 限制适用类型和新文件处理时机</small>
+                  <small className="effective-scope">
+                    {auto?.scope.autoAllowed
+                      ? [
+                          auto.scope.autoKinds.map((k) => labels[k]).join('、'),
+                          auto.scope.topics.length ? auto.scope.topics.length + ' 条归组样例' : '',
+                          '等待 ' + waitLabel(auto.scope.graceSecs),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      : '当前只生成建议'}
+                  </small>
                 </span>
                 <ChevronRight />
               </button>
@@ -233,12 +221,13 @@ export function Prefs({
                   <strong>本机识别与标题命名</strong>
                   <small>
                     {c.readContent && c.mode !== 'rules'
-                      ? (s.paddle ? 'PP-OCRv6 · ' : '') +
-                        'Windows OCR ' +
-                        (s.ocr.join(' / ') || '不可用') +
-                        (s.semantic ? (s.semanticError ? ' · 语义模型暂不可用' : ' · BGE 中文语义') : '') +
-                        ' · ' +
-                        (c.smartNames ? '可建议新名' : '保留原名')
+                      ? [
+                          c.smartNames ? '识别内容并建议新名' : '识别内容，保留原名',
+                          !s.paddle && !s.ocr.length ? '图片文字识别不可用' : '',
+                          s.semanticError ? '语义模型暂不可用' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
                       : '只根据文件名与格式判断'}
                   </small>
                 </span>
@@ -266,11 +255,7 @@ export function Prefs({
                 <ScanText />
                 <span className="info-lines">
                   <strong>GLM-OCR 标题复核 · {s.vision ? '已就绪' : '安装增强包'}</strong>
-                  <small>
-                    {s.vision
-                      ? '在 PDF 或图片详情里按需复核。点击管理模型和来源。'
-                      : '在拾序内下载并校验，也可导入本地 ZIP。约 1.38 GB，仅在复核时加载。'}
-                  </small>
+                  {!s.vision && <small>约 1.38 GB · 支持本地导入</small>}
                 </span>
                 <ChevronRight />
               </button>
@@ -283,7 +268,6 @@ export function Prefs({
                   <strong>
                     归组样例 · {c.mode === 'rules' ? 0 : c.topics.filter((t) => t.enabled).length} 条生效
                   </strong>
-                  <small>编辑主题词、扩展名、排除词和接收目录</small>
                 </span>
                 <ChevronRight />
               </button>
@@ -314,6 +298,13 @@ export function Prefs({
                     <strong>{readable(p, s)}</strong>
                     <small>{p} · 仅本层</small>
                   </span>
+                  {auto?.scope.sources
+                    .filter((source) => source.path === p)
+                    .map((source) => (
+                      <small key={source.path} className="source-state">
+                        {source.watching ? '正在监听' : source.reason || '未监听'}
+                      </small>
+                    ))}
                   <ArrowUpRight />
                 </button>
               ))}
@@ -388,7 +379,7 @@ export function Prefs({
                 <Files />
                 <span className="info-lines">
                   <strong>查看文件级例外</strong>
-                  <small>在存量预览中选择「保留原位」，可重新允许单个文件参与整理。</small>
+                  <small>在「预览已有文件」中选择「保留原位」，可重新允许单个文件参与整理。</small>
                 </span>
                 <ArrowUpRight />
               </button>
@@ -423,7 +414,6 @@ export function Prefs({
                 <Compass />
                 <span className="info-lines">
                   <strong>新手引导 · {guideStatus}</strong>
-                  <small>按现有文件和实际归档记录提示下一步；重新打开不改授权和归档历史。</small>
                 </span>
                 <button className="secondary" onClick={reopenGuide}>
                   重新打开引导

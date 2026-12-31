@@ -212,10 +212,12 @@ enum Op {
     Preview {
         id: String,
         version: String,
+        lease: String,
     },
     ReleasePreview {
         id: String,
         version: String,
+        lease: String,
     },
     Locate {
         id: String,
@@ -396,7 +398,7 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
             let _ = app.emit("sift-change", ());
             return Ok(json!(ctl.models.status().phase_ready()));
         }
-        Op::Preview { id, version } => {
+        Op::Preview { id, version, lease } => {
             // Reading and rendering run outside the session lock. The engine
             // re-validates permission, plan version and file identity both
             // before the read and again before the result is released.
@@ -405,7 +407,7 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
                     .session
                     .lock()
                     .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
-                session.engine.preview_begin(id, version)?
+                session.engine.preview_begin(id, version, lease)?
             };
             let outcome = reader::preview(&job.path, &job.stamp, Some(&job.cancel));
             let result = {
@@ -417,12 +419,12 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
             };
             return Ok(json!(result));
         }
-        Op::ReleasePreview { id, version } => {
+        Op::ReleasePreview { id, version, lease } => {
             let mut session = ctl
                 .session
                 .lock()
                 .map_err(|_| anyhow::anyhow!("本地会话不可用"))?;
-            session.engine.preview_release(id, version);
+            session.engine.preview_release(id, version, lease);
             return Ok(json!(true));
         }
         Op::Pick => {

@@ -9,7 +9,7 @@ import tempfile
 
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
-from desktop import OUT, open_test
+from desktop import MEASURE_TIP, OUT, open_test
 
 
 # Device scale here exercises WebView layout. Windows PDF rendering needs a native DPI run.
@@ -42,6 +42,8 @@ async ({ gap, waiting }) => {
     const controls = [...footer.children].filter(visible)
     const spokes = [...home.querySelectorAll('.spoke')].filter(visible)
     if (!nodes.length || !controls.length) throw Error('Missing home content or footer controls')
+    if (nodes.length !== 1 || zone.children.length !== 1 || !nodes[0].matches('.receipt'))
+      issues.add('expected one shared receipt')
     if (spokes.length !== 6) issues.add('expected six category spokes')
     if (waiting) {
       const status = [...zone.querySelectorAll('.receipt-name > *')].find(
@@ -79,6 +81,7 @@ async ({ gap, waiting }) => {
     if (frame < 2) await new Promise(resolve => setTimeout(resolve, 85))
   }
   return {
+    diameter: +rect(ring).width.toFixed(1),
     ringGap: +Math.min(...distances.map(x => x[0])).toFixed(1),
     footerGap: +Math.min(...distances.map(x => x[1])).toFixed(1),
     issues: [...issues],
@@ -118,8 +121,17 @@ def run():
                     })
                     if (result["width"], result["height"]) != (width, height) or abs(result["dpr"] - scale) > 0.01:
                         raise RuntimeError(f"WebView did not apply requested metrics: {result}")
+                    if state in ("welcome", "ready"):
+                        tip = page.locator(".home-coach")
+                        expect(tip).to_have_count(1)
+                        result["issues"].extend(tip.evaluate(MEASURE_TIP))
+                    elif page.locator(".home-coach").count():
+                        result["issues"].append("guidance did not yield to an active task")
                     name = f"{state}-{width}x{height}"
                     page.screenshot(path=str(output / f"{name}.png"), scale="css")
+                    original = next((item for item in results if item["width"] == width), None)
+                    if original and abs(result["diameter"] - original["diameter"]) > 1:
+                        result["issues"].append("ring changed size between tasks")
                     results.append({"state": state, **result})
                     print(name, result, flush=True)
                     if result["issues"]:
@@ -153,7 +165,10 @@ def run():
             page.wait_for_timeout(800)
             partial.rename(source / name)
             expect(page.locator(".activity-zone")).to_contain_text(name, timeout=12000)
+            receipt = page.locator(".activity-zone .receipt").element_handle()
             inspect("waiting")
+            if not receipt.evaluate("node => node.isConnected"):
+                errors.append("countdown remounted the receipt")
             page.emulate_media(reduced_motion="reduce")
             if not page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches"):
                 raise RuntimeError("WebView did not enable reduced motion")

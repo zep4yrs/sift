@@ -27,11 +27,7 @@ export function previewBlockedReason(item: Item, s: Snapshot) {
 // Carry a selection across a rescan only for the exact same unchanged file.
 // `identity` comes from the kernel (path key + full Stamp); missing or changed
 // identity (same-path replacement or in-place edit) never inherits selection.
-export function inheritSelection(
-  previous: string[],
-  items: Item[],
-  selectable: (item: Item) => boolean,
-) {
+export function inheritSelection(previous: string[], items: Item[], selectable: (item: Item) => boolean) {
   const identities = new Set(previous.filter(Boolean))
   if (!identities.size) return new Set<string>()
   return new Set(
@@ -46,15 +42,15 @@ export function previewCaption(result: PreviewResult) {
     const encoding = result.encoding || 'UTF-8'
     const limit = result.limit ? Math.round(result.limit / 1024) : 32
     return result.truncated
-      ? `文本 · ${encoding} · 只显示开头 ${limit} KiB，后面内容没有读取`
+      ? `文本 · ${encoding} · 只显示开头 ${limit} KiB`
       : `文本 · ${encoding} · 已显示全文`
   }
   const size = `${result.width ?? 0} × ${result.height ?? 0}`
   if (result.kind === 'pdf') {
     const pages = result.pages ?? 1
-    return `PDF 首页 · ${size} · 共 ${pages} 页，只渲染第 1 页`
+    return `PDF 首页 · ${size} · 共 ${pages} 页`
   }
-  return `图片缩略图 · ${size} · 等比缩小，长边不超过 1280 像素`
+  return `图片缩略图 · ${size}`
 }
 
 // Image and PDF previews are always PNG by contract. The frontend never uses

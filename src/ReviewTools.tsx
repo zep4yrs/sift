@@ -130,7 +130,7 @@ export function ReviewTools({ s, task, scan, matches, existingOnly, onConfirm }:
           {!result ? (
             <>
               <p className="dialog-copy">
-                只在本机读取这次存量预览中同来源、同格式、同大小的候选文件。按完整内容比对，不解压、不执行、不移动。
+                只在本机读取本次预览中同来源、同格式、同大小的候选文件。按完整内容比对，不解压、不执行、不移动。
               </p>
               <div className="compare-hint">
                 <ScanSearch size={22} />

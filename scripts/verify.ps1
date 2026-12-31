@@ -19,10 +19,13 @@ try{
     if ($Scale){Invoke-SiftCheck 'cargo.exe' ($flags+@('--release','--lib','physical_scale_preview_move_restore','--','--ignored','--nocapture'))}
     Invoke-SiftCheck 'cargo.exe' (@('test','--locked','--lib','--no-default-features')+$manifest)
     if($Ui -or $Upgrade -or $Install){Invoke-SiftCheck 'cargo.exe' (@('build','--locked','--features','custom-protocol')+$manifest)}
-    if($Upgrade){Invoke-SiftCheck 'python.exe' @('tests/upgrade.py')}
+    if($Upgrade){
+        Invoke-SiftCheck 'python.exe' @('tests/upgrade.py')
+        Invoke-SiftCheck 'python.exe' @('tests/upgrade_guide.py')
+    }
     if($Ui){
         Invoke-SiftCheck 'python.exe' @('tests/home_layout.py')
-        $cases=@('compact','misgroup','onboarding','full','stress','background','recall','twins','many','habits','media','installer_error')
+        $cases=@('compact','misgroup','onboarding','full','stress','background','recall','twins','many','habits','media','installer_error','guide','autosort','preview','selection','undo_failed')
         if($Vision){$cases+='ai'}
         foreach ($case in $cases){
             Invoke-SiftCheck 'python.exe' @('tests/desktop.py','--case',$case)

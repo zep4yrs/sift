@@ -306,6 +306,7 @@ fn undo_failure_is_recorded_per_entry_persisted_and_cleared_on_retry() {
             } else {
                 assert_eq!(e.status, "moved", "{e:?}");
                 assert!(e.undo_error.contains("原名被占用"), "{e:?}");
+                assert_eq!(serde_json::to_value(&e).unwrap()["undoCause"], "occupied");
                 let at = e.undo_failed_at.unwrap();
                 assert!(at >= before && at <= after, "{e:?}");
             }
@@ -340,6 +341,7 @@ fn undo_failure_is_recorded_per_entry_persisted_and_cleared_on_retry() {
     assert!(a.reverted.is_some());
     assert!(a.undo_error.is_empty());
     assert_eq!(a.undo_failed_at, None);
+    assert!(serde_json::to_value(a).unwrap().get("undoCause").is_none());
     let b = entries.iter().find(|e| e.id == keep_b.id).unwrap();
     assert_eq!(b.status, "moved");
     assert!(b.undo_error.contains("原名被占用"));
@@ -393,6 +395,10 @@ fn modified_archived_content_undo_failure_is_persisted() {
     assert_eq!(entry.status, "moved");
     assert_eq!(entry.note, "");
     assert!(entry.undo_error.contains("已被编辑"), "{entry:?}");
+    assert_eq!(
+        serde_json::to_value(&entry).unwrap()["undoCause"],
+        "changed"
+    );
     let failed_at = entry.undo_failed_at.unwrap();
     let failed_error = entry.undo_error.clone();
     assert!(failed_at >= before && failed_at <= after);
@@ -407,6 +413,10 @@ fn modified_archived_content_undo_failure_is_persisted() {
     assert_eq!(entry.status, "moved");
     assert_eq!(entry.undo_error, failed_error);
     assert!(entry.undo_error.contains("已被编辑"), "{entry:?}");
+    assert_eq!(
+        serde_json::to_value(&entry).unwrap()["undoCause"],
+        "changed"
+    );
     assert_eq!(entry.undo_failed_at, Some(failed_at));
 }
 
@@ -2726,6 +2736,13 @@ fn recheck_interruption_only_updates_the_log_when_one_original_is_located() {
         let mut app = app_at(d);
         assert!(app.paused);
         assert_eq!(app.recheck(&id).unwrap().status, "conflict");
+        let unresolved = app.state().unwrap().auto_sort.unwrap();
+        assert_eq!(unresolved.halt.unwrap().kind, AutoHaltKind::Interrupted);
+        assert!(unresolved
+            .focus
+            .actions
+            .iter()
+            .any(|a| a.id == AutoActionId::Conflicts));
         assert_eq!(fs::read_to_string(&src).unwrap(), "unrelated");
         assert_eq!(fs::read_to_string(&dest).unwrap(), "original");
         fs::rename(&src, d.join("无关.txt")).unwrap();
@@ -2739,6 +2756,18 @@ fn recheck_interruption_only_updates_the_log_when_one_original_is_located() {
         assert_eq!(dest.exists(), !restore);
         assert_eq!(src.exists(), restore);
         assert!(app.paused);
+        let resolved = app.state().unwrap().auto_sort.unwrap();
+        assert_eq!(resolved.halt.unwrap().kind, AutoHaltKind::Paused);
+        assert!(resolved
+            .focus
+            .actions
+            .iter()
+            .any(|a| a.id == AutoActionId::Resume));
+        assert!(!resolved
+            .focus
+            .actions
+            .iter()
+            .any(|a| a.id == AutoActionId::Conflicts));
         assert!(app.recheck(&id).is_err());
         drop(app);
         let mut app = app_at(d);
@@ -3775,10 +3804,18 @@ fn issue5_legacy_reconcile_matches_file_identity() {
 
 #[test]
 fn issue5_legacy_batch_persistence_bounded_restart_and_migration() {
+    for total in [240, 480] {
+        verify_legacy_batch(total);
+    }
+}
+
+fn verify_legacy_batch(total: usize) {
+    let remaining = total - 100;
+    let byte_limit = (96 * 1024 / 240) * total;
     let tmp = tempdir().unwrap();
     let d = tmp.path();
     let mut app = app_at(d);
-    for i in 0..240 {
+    for i in 0..total {
         fs::write(d.join(format!("下载\\old{i:03}.txt")), format!("old {i}")).unwrap();
     }
     start(&mut app, |_| {});
@@ -3787,15 +3824,18 @@ fn issue5_legacy_batch_persistence_bounded_restart_and_migration() {
         activation_writes, 1,
         "activation persists legacy once, atomically"
     );
-    assert!(activation_bytes > 0 && activation_bytes < 96 * 1024);
-    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 240);
+    assert!(activation_bytes > 0 && activation_bytes < byte_limit);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, total);
     let scan = app.scan(0).unwrap();
-    assert_eq!(scan.items.len(), 240);
+    assert_eq!(scan.items.len(), total);
     let ids: Vec<String> = scan.items.iter().map(|i| i.id.clone()).collect();
     // Batch 1: 100 files. No per-file rewrite of kv.legacy.
     let report = app.commit(&ids[..100], false).unwrap();
     assert_eq!(report.done, 100, "{:?}", report.issues);
-    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 140);
+    assert_eq!(
+        app.state().unwrap().auto_sort.unwrap().legacy_files,
+        remaining
+    );
     assert_eq!(
         app.db.kv_writes("legacy"),
         (activation_writes, activation_bytes)
@@ -3803,16 +3843,19 @@ fn issue5_legacy_batch_persistence_bounded_restart_and_migration() {
     // Simulate an abnormal stop between batches: legacy is rebuilt from disk + kv.
     drop(app);
     let mut app = app_at(d);
-    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 140);
+    assert_eq!(
+        app.state().unwrap().auto_sort.unwrap().legacy_files,
+        remaining
+    );
     assert_eq!(app.db.kv_writes("legacy"), (0, 0));
     let stored: serde_json::Value = app.db.get("legacy").unwrap().unwrap();
-    assert_eq!(stored.as_object().unwrap().len(), 240);
-    // Batch 2: remaining 140 files, still no kv.legacy rewrite.
+    assert_eq!(stored.as_object().unwrap().len(), total);
+    // Batch 2: remaining files, still no kv.legacy rewrite.
     let scan = app.scan(0).unwrap();
-    assert_eq!(scan.items.len(), 140);
+    assert_eq!(scan.items.len(), remaining);
     let ids2: Vec<String> = scan.items.iter().map(|i| i.id.clone()).collect();
     let report = app.commit(&ids2, false).unwrap();
-    assert_eq!(report.done, 140, "{:?}", report.issues);
+    assert_eq!(report.done, remaining, "{:?}", report.issues);
     assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 0);
     assert_eq!(app.db.kv_writes("legacy"), (0, 0));
     // Batch undo restores the original identities and count without rewriting legacy.
@@ -3823,14 +3866,15 @@ fn issue5_legacy_batch_persistence_bounded_restart_and_migration() {
         .iter()
         .map(|e| e.id.clone())
         .collect();
-    assert_eq!(all_ids.len(), 240);
+    assert_eq!(all_ids.len(), total);
     let undone = app.undo(&all_ids).unwrap();
-    assert_eq!(undone.done, 240, "{:?}", undone.issues);
-    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 240);
+    assert_eq!(undone.done, total, "{:?}", undone.issues);
+    assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, total);
     assert_eq!(app.db.kv_writes("legacy"), (0, 0));
     let legacy_json = app.db.get::<serde_json::Value>("legacy").unwrap().unwrap();
     let legacy_len = serde_json::to_string(&legacy_json).unwrap().len();
-    assert!(legacy_len > 0 && legacy_len < 96 * 1024, "{legacy_len}");
+    assert!(legacy_len > 0 && legacy_len < byte_limit, "{legacy_len}");
+    eprintln!("legacy batch {total}: {activation_writes} initial write, {activation_bytes} bytes, no rewrites during move, reopen or undo");
     // Old array format (path keys only) migrates to the identity map on open.
     let old_keys = vec![
         key(&d.join("下载\\old000.txt")),
@@ -4045,6 +4089,29 @@ fn issue3_guide_empty_profile_activation_and_restart() {
     assert_eq!(s.config.grace_secs, 60);
 }
 
+// The directory watcher is asynchronous. Wait for delivery only. The business clock
+// stays fixed, so this helper cannot advance the grace period or select a guide step.
+fn observe_inbox_file(app: &mut Engine, name: &str, at: i64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        app.tick(at).unwrap();
+        if app
+            .state()
+            .unwrap()
+            .inbox
+            .iter()
+            .any(|item| item.name == name)
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "watcher did not deliver {name}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 #[test]
 fn issue3_guide_yields_to_new_files_and_uses_shared_legacy_baseline() {
     // A. Empty directory -> direct copy -> waiting download. Neither is an old file.
@@ -4057,8 +4124,7 @@ fn issue3_guide_yields_to_new_files_and_uses_shared_legacy_baseline() {
     let direct = d.join("下载\\direct.pdf");
     fs::write(&direct, b"direct copy").unwrap();
     let t0 = now();
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    app.tick(t0).unwrap();
+    observe_inbox_file(&mut app, "direct.pdf", t0);
     let s = app.state().unwrap();
     let auto = s.auto_sort.as_ref().unwrap();
     assert_eq!(auto.legacy_files, 0);
@@ -4097,9 +4163,8 @@ fn issue3_guide_yields_to_new_files_and_uses_shared_legacy_baseline() {
     let tw = now();
     app.tick(tw).unwrap();
     fs::rename(&temp, &complete).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(250));
     let t = now();
-    app.tick(t).unwrap();
+    observe_inbox_file(&mut app, "complete.pdf", t);
     let s = app.state().unwrap();
     let auto = s.auto_sort.as_ref().unwrap();
     assert_eq!(auto.legacy_files, 0);
@@ -4131,8 +4196,7 @@ fn issue3_guide_yields_to_new_files_and_uses_shared_legacy_baseline() {
     let direct = db.join("下载\\direct.pdf");
     fs::write(&direct, b"direct").unwrap();
     let tb = now();
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    app.tick(tb).unwrap();
+    observe_inbox_file(&mut app, "direct.pdf", tb);
     let s = app.state().unwrap();
     let auto = s.auto_sort.as_ref().unwrap();
     assert_eq!(auto.legacy_files, 1);
@@ -4144,9 +4208,8 @@ fn issue3_guide_yields_to_new_files_and_uses_shared_legacy_baseline() {
     let tc = now();
     app.tick(tc).unwrap();
     fs::rename(&ctemp, &complete).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(250));
     let tc = now();
-    app.tick(tc).unwrap();
+    observe_inbox_file(&mut app, "complete.pdf", tc);
     let s = app.state().unwrap();
     let auto = s.auto_sort.as_ref().unwrap();
     assert_eq!(auto.legacy_files, 1);
@@ -4670,7 +4733,9 @@ fn preview_guards_permissions_identity_version_and_switching() {
     assert_eq!(before, 0);
     assert!(!a.preview_version.is_empty());
     // First read succeeds, returns only content and does not move or index.
-    let job = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job = app
+        .preview_begin(&a.id, &a.preview_version, "test-panel")
+        .unwrap();
     let result = app
         .preview_finish(&job, crate::reader::preview(&job.path, &job.stamp, None))
         .unwrap();
@@ -4682,11 +4747,15 @@ fn preview_guards_permissions_identity_version_and_switching() {
     assert_eq!(stamp(&note).unwrap(), original_stamp);
     assert_eq!(fs::read_to_string(&note).unwrap(), "预览内容：UTF-8 文本");
     assert!(app.preview_active());
-    app.preview_release(&a.id, &a.preview_version);
+    app.preview_release(&a.id, &a.preview_version, "test-panel");
     assert!(!app.preview_active());
     // Fast switching: a late result of the previous file is discarded.
-    let job_a = app.preview_begin(&a.id, &a.preview_version).unwrap();
-    let job_b = app.preview_begin(&b.id, &b.preview_version).unwrap();
+    let job_a = app
+        .preview_begin(&a.id, &a.preview_version, "test-panel")
+        .unwrap();
+    let job_b = app
+        .preview_begin(&b.id, &b.preview_version, "test-panel")
+        .unwrap();
     let late = app.preview_finish(
         &job_a,
         Ok(Preview {
@@ -4706,40 +4775,52 @@ fn preview_guards_permissions_identity_version_and_switching() {
         )
         .unwrap();
     assert!(fresh.text.contains("另一份文件"));
-    app.preview_release(&a.id, &a.preview_version);
+    app.preview_release(&a.id, &a.preview_version, "test-panel");
     assert!(
         app.preview_active(),
         "stale release must not clear a newer preview"
     );
-    app.preview_release(&b.id, &b.preview_version);
+    app.preview_release(&b.id, &b.preview_version, "test-panel");
     assert!(!app.preview_active());
     let reads = app.state().unwrap().preview_reads;
     // Protected objects, unsupported formats and oversized files never read.
     let protected = find("旅行相册.jpg");
     assert_eq!(protected.state, State::Protected);
     let err = app
-        .preview_begin(&protected.id, &protected.preview_version)
+        .preview_begin(&protected.id, &protected.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(err.contains("受保护"), "{err}");
     let unsupported = app
-        .preview_begin(&find("说明.docx").id, &find("说明.docx").preview_version)
+        .preview_begin(
+            &find("说明.docx").id,
+            &find("说明.docx").preview_version,
+            "test-panel",
+        )
         .unwrap_err()
         .to_string();
     assert!(unsupported.contains("暂不支持"), "{unsupported}");
     let webp = app
-        .preview_begin(&find("图片.webp").id, &find("图片.webp").preview_version)
+        .preview_begin(
+            &find("图片.webp").id,
+            &find("图片.webp").preview_version,
+            "test-panel",
+        )
         .unwrap_err()
         .to_string();
     assert!(webp.contains("暂不支持"), "{webp}");
     let heic = app
-        .preview_begin(&find("图片.heic").id, &find("图片.heic").preview_version)
+        .preview_begin(
+            &find("图片.heic").id,
+            &find("图片.heic").preview_version,
+            "test-panel",
+        )
         .unwrap_err()
         .to_string();
     assert!(heic.contains("暂不支持"), "{heic}");
     // Stale version and stale plan are rejected without a read.
     let stale = app
-        .preview_begin(&a.id, "old-version")
+        .preview_begin(&a.id, "old-version", "test-panel")
         .unwrap_err()
         .to_string();
     assert!(stale.contains("更新"), "{stale}");
@@ -4747,7 +4828,9 @@ fn preview_guards_permissions_identity_version_and_switching() {
     // Oversized input is a read-stage failure: it is explained and counted
     // as a preview read attempt with no residual lease.
     let big = find("超大.pdf");
-    let big_job = app.preview_begin(&big.id, &big.preview_version).unwrap();
+    let big_job = app
+        .preview_begin(&big.id, &big.preview_version, "test-panel")
+        .unwrap();
     assert_eq!(app.state().unwrap().preview_reads, reads + 1);
     let big_err = app
         .preview_finish(
@@ -4762,7 +4845,7 @@ fn preview_guards_permissions_identity_version_and_switching() {
     // Replaced file identity is rejected before any read.
     fs::write(&note, "已经被替换成不同长度的内容").unwrap();
     let changed = app
-        .preview_begin(&a.id, &a.preview_version)
+        .preview_begin(&a.id, &a.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(
@@ -4778,7 +4861,9 @@ fn preview_guards_permissions_identity_version_and_switching() {
         .find(|i| i.name == "笔记.txt")
         .unwrap()
         .clone();
-    let job = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job = app
+        .preview_begin(&a.id, &a.preview_version, "test-panel")
+        .unwrap();
     let _ = app
         .preview_finish(&job, crate::reader::preview(&job.path, &job.stamp, None))
         .unwrap();
@@ -4786,7 +4871,7 @@ fn preview_guards_permissions_identity_version_and_switching() {
     app.pause(true).unwrap();
     assert!(!app.preview_active());
     let stale = app
-        .preview_begin(&a.id, &a.preview_version)
+        .preview_begin(&a.id, &a.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(stale.contains("更新"), "{stale}");
@@ -4796,7 +4881,7 @@ fn preview_guards_permissions_identity_version_and_switching() {
     let scan = app.scan(0).unwrap();
     let n = scan.items.iter().find(|i| i.name == "另一份.txt").unwrap();
     let closed = app
-        .preview_begin(&n.id, &n.preview_version)
+        .preview_begin(&n.id, &n.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(closed.contains("内容读取已关闭"), "{closed}");
@@ -4808,7 +4893,7 @@ fn preview_guards_permissions_identity_version_and_switching() {
     let scan = app.scan(0).unwrap();
     let n = scan.items.iter().find(|i| i.name == "另一份.txt").unwrap();
     let rules = app
-        .preview_begin(&n.id, &n.preview_version)
+        .preview_begin(&n.id, &n.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(rules.contains("规则"), "{rules}");
@@ -4819,7 +4904,9 @@ fn preview_guards_permissions_identity_version_and_switching() {
     start(&mut app, |c| c.read_content = true);
     let scan = app.scan(0).unwrap();
     let n = scan.items.iter().find(|i| i.name == "另一份.txt").unwrap();
-    let job = app.preview_begin(&n.id, &n.preview_version).unwrap();
+    let job = app
+        .preview_begin(&n.id, &n.preview_version, "test-panel")
+        .unwrap();
     let result = app
         .preview_finish(&job, crate::reader::preview(&job.path, &job.stamp, None))
         .unwrap();
@@ -4839,7 +4926,9 @@ fn preview_guards_permissions_identity_version_and_switching() {
         fs::write(source.join(name), bytes).unwrap();
         let scan = app.scan(0).unwrap();
         let item = scan.items.iter().find(|i| i.name == name).unwrap().clone();
-        let job = app.preview_begin(&item.id, &item.preview_version).unwrap();
+        let job = app
+            .preview_begin(&item.id, &item.preview_version, "test-panel")
+            .unwrap();
         let outcome = crate::reader::preview(&job.path, &job.stamp, None);
         let err = app.preview_finish(&job, outcome).unwrap_err().to_string();
         assert!(err.contains(needle), "{name}: {err}");
@@ -4872,7 +4961,9 @@ fn preview_customize_updates_only_the_changed_item_version() {
     assert_ne!(a.preview_version, b.preview_version);
     let reads0 = app.state().unwrap().preview_reads;
     // A preview is in flight when A's plan is edited.
-    let job_a_old = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job_a_old = app
+        .preview_begin(&a.id, &a.preview_version, "test-panel")
+        .unwrap();
     assert_eq!(app.state().unwrap().preview_reads, reads0 + 1);
     let mut edit = Choice::original(a.id.clone());
     edit.custom_name = Some("甲_改名.txt".into());
@@ -4900,7 +4991,7 @@ fn preview_customize_updates_only_the_changed_item_version() {
     assert!(!app.preview_active());
     // Retired A id/version is refused without a read.
     let old = app
-        .preview_begin(&a.id, &a.preview_version)
+        .preview_begin(&a.id, &a.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(
@@ -4913,7 +5004,9 @@ fn preview_customize_updates_only_the_changed_item_version() {
         app.plans.get(&b.id).unwrap().item.preview_version,
         b.preview_version
     );
-    let job_b = app.preview_begin(&b.id, &b.preview_version).unwrap();
+    let job_b = app
+        .preview_begin(&b.id, &b.preview_version, "test-panel")
+        .unwrap();
     let b_result = app
         .preview_finish(
             &job_b,
@@ -4923,9 +5016,11 @@ fn preview_customize_updates_only_the_changed_item_version() {
     assert!(b_result.text.contains("乙文件内容"));
     assert_eq!(app.state().unwrap().preview_reads, reads0 + 2);
     assert!(app.preview_active());
-    app.preview_release(&b.id, &b.preview_version);
+    app.preview_release(&b.id, &b.preview_version, "test-panel");
     // The updated A version previews the same original file.
-    let job_a2 = app.preview_begin(&a2.id, &a2.preview_version).unwrap();
+    let job_a2 = app
+        .preview_begin(&a2.id, &a2.preview_version, "test-panel")
+        .unwrap();
     let a2_result = app
         .preview_finish(
             &job_a2,
@@ -4935,7 +5030,9 @@ fn preview_customize_updates_only_the_changed_item_version() {
     assert!(a2_result.text.contains("甲文件内容"));
     assert_eq!(app.state().unwrap().preview_reads, reads0 + 3);
     // Editing A again while B has an in-flight preview does not discard B.
-    let job_b2 = app.preview_begin(&b.id, &b.preview_version).unwrap();
+    let job_b2 = app
+        .preview_begin(&b.id, &b.preview_version, "test-panel")
+        .unwrap();
     let mut edit2 = Choice::original(a2.id.clone());
     edit2.custom_name = Some("甲_再改名.txt".into());
     let a3 = app.customize(&edit2).unwrap();
@@ -4953,17 +5050,19 @@ fn preview_customize_updates_only_the_changed_item_version() {
         .unwrap();
     assert!(b2_result.text.contains("乙文件内容"));
     assert_eq!(app.state().unwrap().preview_reads, reads0 + 4);
-    app.preview_release(&b.id, &b.preview_version);
+    app.preview_release(&b.id, &b.preview_version, "test-panel");
     assert!(!app.preview_active());
     let retired = app
-        .preview_begin(&a2.id, &a2.preview_version)
+        .preview_begin(&a2.id, &a2.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(
         retired.contains("不在当前清单") || retired.contains("失效"),
         "{retired}"
     );
-    let job_a3 = app.preview_begin(&a3.id, &a3.preview_version).unwrap();
+    let job_a3 = app
+        .preview_begin(&a3.id, &a3.preview_version, "test-panel")
+        .unwrap();
     let a3_result = app
         .preview_finish(
             &job_a3,
@@ -4972,7 +5071,7 @@ fn preview_customize_updates_only_the_changed_item_version() {
         .unwrap();
     assert!(a3_result.text.contains("甲文件内容"));
     assert_eq!(app.state().unwrap().preview_reads, reads0 + 5);
-    app.preview_release(&a3.id, &a3.preview_version);
+    app.preview_release(&a3.id, &a3.preview_version, "test-panel");
     // Neither file was renamed or moved by preview or customization.
     assert_eq!(
         fs::read_to_string(source.join("甲.txt")).unwrap(),
@@ -5054,7 +5153,7 @@ fn preview_rechecks_companion_before_read_and_before_delivery() {
     // Companion appears after the scan but before the user opens preview.
     fs::write(source.join("photopic.xmp"), "<xmp/>").unwrap();
     let err = app
-        .preview_begin(&photo.id, &photo.preview_version)
+        .preview_begin(&photo.id, &photo.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(
@@ -5065,7 +5164,7 @@ fn preview_rechecks_companion_before_read_and_before_delivery() {
     assert!(!app.preview_active());
     // Companion appears while the reader is working: the result is discarded.
     let job = app
-        .preview_begin(&delayed.id, &delayed.preview_version)
+        .preview_begin(&delayed.id, &delayed.preview_version, "test-panel")
         .unwrap();
     assert_eq!(app.state().unwrap().preview_reads, reads + 1);
     fs::write(source.join("延迟配图.xmp"), "<xmp/>").unwrap();
@@ -5090,7 +5189,7 @@ fn preview_rechecks_companion_before_read_and_before_delivery() {
     assert_eq!(fs::read(source.join("延迟配图.jpg")).unwrap(), photo_bytes);
     // Reopening after the companion exists is refused before reading again.
     let err = app
-        .preview_begin(&delayed.id, &delayed.preview_version)
+        .preview_begin(&delayed.id, &delayed.preview_version, "test-panel")
         .unwrap_err()
         .to_string();
     assert!(err.contains("整套保留原位"), "{err}");
@@ -5114,17 +5213,27 @@ fn preview_cancel_signals_follow_switch_release_replace_and_invalidate() {
         .find(|i| i.name == "甲.txt")
         .unwrap()
         .clone();
-    let job1 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job1 = app
+        .preview_begin(&a.id, &a.preview_version, "first")
+        .unwrap();
     assert!(!job1.cancel.load(Ordering::Acquire));
     // A new request cancels the previous reader task.
-    let job2 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job2 = app
+        .preview_begin(&a.id, &a.preview_version, "second")
+        .unwrap();
     assert!(job1.cancel.load(Ordering::Acquire));
+    // The release of the first panel can arrive after reopening the same plan.
+    app.preview_release(&a.id, &a.preview_version, "first");
+    assert!(app.preview_active(), "late close cleared the reopened file");
+    assert!(!job2.cancel.load(Ordering::Acquire));
     // Closing releases and cancels the active task.
-    app.preview_release(&a.id, &a.preview_version);
+    app.preview_release(&a.id, &a.preview_version, "second");
     assert!(job2.cancel.load(Ordering::Acquire));
     assert!(!app.preview_active());
     // Whole-list invalidation (pause) cancels too.
-    let job3 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job3 = app
+        .preview_begin(&a.id, &a.preview_version, "third")
+        .unwrap();
     app.pause(true).unwrap();
     assert!(job3.cancel.load(Ordering::Acquire));
     assert!(!app.preview_active());
@@ -5137,18 +5246,22 @@ fn preview_cancel_signals_follow_switch_release_replace_and_invalidate() {
         .unwrap()
         .clone();
     // Replacing one plan cancels its preview task.
-    let job4 = app.preview_begin(&a.id, &a.preview_version).unwrap();
+    let job4 = app
+        .preview_begin(&a.id, &a.preview_version, "fourth")
+        .unwrap();
     let mut edit = Choice::original(a.id.clone());
     edit.custom_name = Some("甲_新版.txt".into());
     let a2 = app.customize(&edit).unwrap();
     assert!(job4.cancel.load(Ordering::Acquire));
     assert!(!app.preview_active());
     // A late release of the retired item cannot cancel the newer preview.
-    let job5 = app.preview_begin(&a2.id, &a2.preview_version).unwrap();
-    app.preview_release(&a.id, &a.preview_version);
+    let job5 = app
+        .preview_begin(&a2.id, &a2.preview_version, "fifth")
+        .unwrap();
+    app.preview_release(&a.id, &a.preview_version, "fourth");
     assert!(!job5.cancel.load(Ordering::Acquire));
     assert!(app.preview_active());
-    app.preview_release(&a2.id, &a2.preview_version);
+    app.preview_release(&a2.id, &a2.preview_version, "fifth");
     assert!(job5.cancel.load(Ordering::Acquire));
     assert!(!app.preview_active());
 }

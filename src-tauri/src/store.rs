@@ -270,12 +270,19 @@ impl Store {
     /// Store the latest undo failure on an entry that is still archived.
     /// The status and recorded locations stay untouched; if a concurrent
     /// transition already moved the entry out of `moved`, this is a no-op.
-    pub fn mark_undo_failure(&self, id: &str, reason: &str, at: i64) -> Result<bool> {
+    pub fn mark_undo_failure(
+        &self,
+        id: &str,
+        reason: &str,
+        cause: Option<UndoCause>,
+        at: i64,
+    ) -> Result<bool> {
         let mut r = self.record(id)?;
         if r.entry.status != "moved" {
             return Ok(false);
         }
         r.entry.undo_error = reason.to_owned();
+        r.entry.undo_cause = cause;
         r.entry.undo_failed_at = Some(at);
         self.save(&r)?;
         Ok(true)
@@ -373,8 +380,7 @@ impl Store {
         }
         r.entry.status = status.into();
         r.entry.note = note.into();
-        r.entry.undo_error.clear();
-        r.entry.undo_failed_at = None;
+        r.entry.clear_undo_failure();
         self.finish(&r, None)?;
         Ok(r.entry)
     }

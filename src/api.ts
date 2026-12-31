@@ -43,14 +43,7 @@ export interface Place {
   path: string
   available: boolean
 }
-export type AutoStage =
-  | 'writing'
-  | 'waiting'
-  | 'checking'
-  | 'paused'
-  | 'blocked'
-  | 'conflict'
-  | 'suggested'
+export type AutoStage = 'writing' | 'waiting' | 'checking' | 'paused' | 'blocked' | 'conflict' | 'suggested'
 export type AutoCondition =
   | 'downloading'
   | 'waiting_download'
@@ -88,12 +81,7 @@ export type AutoFocusKind =
   | 'done'
   | 'legacy'
   | 'idle'
-export type AutoHaltKind =
-  | 'interrupted'
-  | 'log_error'
-  | 'paused'
-  | 'watch_lost'
-  | 'source_unavailable'
+export type AutoHaltKind = 'interrupted' | 'log_error' | 'paused' | 'watch_lost' | 'source_unavailable'
 export interface AutoAction {
   id: AutoActionId
   label: string
@@ -167,8 +155,17 @@ export interface AutoSort {
   last: AutoDone | null
   legacyFiles: number
 }
+export type GuideActionId =
+  | 'open_preview'
+  | 'try_lab'
+  | 'inject'
+  | 'locate'
+  | 'search_old'
+  | 'undo'
+  | 'review_conflict'
+  | 'finish_guide'
 export interface GuideAction {
-  id: string
+  id: GuideActionId
   label: string
 }
 export interface GuideState {
@@ -180,7 +177,15 @@ export interface GuideState {
   legacy: boolean
   located: boolean
   searched: boolean
-  step: string
+  step:
+    | 'welcome'
+    | 'yield'
+    | 'lab_download'
+    | 'preview_old'
+    | 'empty_inbox'
+    | 'archived'
+    | 'restored'
+    | 'conflict'
   title: string
   detail: string
   actions: GuideAction[]
@@ -254,6 +259,7 @@ export interface Entry {
   size: number
   reverted: number | null
   undoError?: string
+  undoCause?: 'occupied' | 'changed' | 'tree_changed' | 'digest_changed' | 'companion' | 'read_permission'
   undoFailedAt?: number | null
 }
 export interface IndexStatus {

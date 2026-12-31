@@ -476,6 +476,32 @@ pub struct Plan {
     pub revision: String,
     pub expires: i64,
 }
+/// Stable recovery hints. Journals written before this field keep their original error text.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoCause {
+    Occupied,
+    Changed,
+    TreeChanged,
+    DigestChanged,
+    Companion,
+    ReadPermission,
+}
+
+impl std::fmt::Display for UndoCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Occupied => "原名被占用，两份文件都已保留",
+            Self::Changed => "归档后文件已被编辑或替换，保留现状",
+            Self::TreeChanged => "目录内部已变化，保留现状",
+            Self::DigestChanged => "文件内容已变化，已停止恢复",
+            Self::Companion => "归档后出现同名配套文件，保持原位",
+            Self::ReadPermission => "需要读取授权才能核对文件内容",
+        })
+    }
+}
+impl std::error::Error for UndoCause {}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -505,8 +531,18 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub undo_error: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_cause: Option<UndoCause>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_failed_at: Option<i64>,
 }
+impl Entry {
+    pub fn clear_undo_failure(&mut self) {
+        self.undo_error.clear();
+        self.undo_cause = None;
+        self.undo_failed_at = None;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
     pub entry: Entry,

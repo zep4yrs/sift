@@ -652,7 +652,7 @@ export function Setup({
                   </div>
                   <div>
                     <strong>打开预览时自动识别</strong>
-                    <p>进入存量预览时，在后台补读符合条件的文件。可随时暂停，识别不会移动原件。</p>
+                    <p>预览已有文件时，在后台补读符合条件的文件。可随时暂停，识别不会移动原件。</p>
                   </div>
                   <Switch
                     label="打开预览时自动识别"
@@ -894,10 +894,6 @@ export function Setup({
                     <p className="hintline">
                       <ShieldCheck size={16} />
                       试跑只检查以上来源的本层，默认使用文件名和元数据。不会写入来源或目标。
-                    </p>
-                    <p className="hintline">
-                      <ShieldCheck size={16} />
-                      启用后首页会按实际进度只提示一个下一步，可随时跳过或在设置中重新打开；引导不改授权和归档历史。
                     </p>
                   </div>
                 ) : (

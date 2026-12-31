@@ -97,7 +97,8 @@ def verify(root, chromium, item, reopened):
             assert (src.parent / "留在下载.txt").read_text() == "stay"
         else:
             assert sorted(e["status"] for e in s["entries"]) == ["conflict", "moved"]
-            p.locator(".notice-bar").click()
+            expect(p.locator(".live-caption")).to_contain_text("待复核")
+            button("核对记录").click()
             expect(p.locator(".history-grid.file-line")).to_have_count(1)
             button("查看记录详情").click()
             button("重新核对两端").click()
@@ -107,6 +108,9 @@ def verify(root, chromium, item, reopened):
             src.rename(root / "保留副本.txt")
             button("重新核对两端").click()
             expect(button("撤销此项")).to_be_visible()
+            after_recheck = state(p)
+            assert after_recheck["paused"] and after_recheck["autoSort"]["halt"]["kind"] == "paused"
+            assert not any(a["id"]=="conflicts" for a in after_recheck["autoSort"]["focus"]["actions"])
             assert not src.exists() and dst.read_text() == "paper"
             button("撤销此项").click()
             button("确认撤销").click()
