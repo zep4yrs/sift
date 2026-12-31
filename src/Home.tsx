@@ -330,8 +330,8 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
           <button className="receipt" onClick={() => go('pending')}>
             <div className="receipt-name">
               <Clock3 size={22} color="#ef8500" />
-              <strong>{waiting.name}</strong>
-              <span>仍在原位</span>
+              <strong title={waiting.name}>{waiting.name}</strong>
+              <span className="receipt-status">仍在原位</span>
             </div>
             <div className="receipt-path">
               {s.paused

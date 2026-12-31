@@ -647,6 +647,9 @@ button .grow,
   font-size: 0.79em;
   color: var(--gray);
 }
+.receipt-name .receipt-status {
+  flex: none;
+}
 .receipt-name span,
 .receipt-name strong,
 .receipt-path span {
