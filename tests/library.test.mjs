@@ -161,6 +161,18 @@ test('unarchived search carries over title, kind, size and exclusions but report
   )
   assert.deepEqual(files.filter(compileQuery('大于1MB', when).matchesItem), [])
 })
+test('undo failure stays archived and is searchable without breaking status filters', () => {
+  const rows = [
+    sample('失败.txt', { undoError: '原名被占用，两份文件都已保留', undoFailedAt: when.getTime() }),
+    sample('正常.txt'),
+    sample('已退回.txt', { status: 'undone', reverted: stamp(2026, 1, 2) }),
+  ]
+  const find = (q) => rows.filter(compileQuery(q, when).matches).map((e) => e.id)
+  assert.deepEqual(find('已归档'), ['失败.txt', '正常.txt'])
+  assert.deepEqual(find('撤销未完成'), ['失败.txt'])
+  assert.deepEqual(find('已撤销'), ['已退回.txt'])
+  assert.deepEqual(find('今天归档的撤销未完成'), ['失败.txt'])
+})
 test('quoted literals and unseparated file names keep their full text', () => {
   assert.deepEqual(hits('“004.pdf”'), ['004.pdf'])
   assert.deepEqual(hits('carryover(1).zip'), ['carryover(1).zip'])

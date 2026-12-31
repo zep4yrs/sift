@@ -622,6 +622,8 @@ pub(crate) fn apply(
         directory: item.directory,
         size: plan.stamp.size,
         reverted: None,
+        undo_error: String::new(),
+        undo_failed_at: None,
     };
     let mut rec = Record {
         entry,
@@ -692,6 +694,8 @@ pub(crate) fn undo(
         ensure!(moving.digest()? == *digest, "文件内容已变化，已停止恢复")
     }
     rec.entry.status = "restoring".into();
+    rec.entry.undo_error.clear();
+    rec.entry.undo_failed_at = None;
     db.save(&rec).context(Interrupted)?;
     if let Err(e) = moving.rename(&to) {
         rec.entry.status = "moved".into();
@@ -701,12 +705,16 @@ pub(crate) fn undo(
     if !guard::stamp(&to).is_ok_and(|s| s == rec.stamp) || guard::absent(&from).is_err() {
         rec.entry.status = "conflict".into();
         rec.entry.note = "恢复后两端状态发生变化，需检查".into();
+        rec.entry.undo_error.clear();
+        rec.entry.undo_failed_at = None;
         db.finish(&rec, None).context(Interrupted)?;
         return Err(Interrupted.into());
     }
     rec.entry.status = "undone".into();
     rec.entry.reverted = Some(now());
     rec.entry.note.clear();
+    rec.entry.undo_error.clear();
+    rec.entry.undo_failed_at = None;
     db.finish(&rec, None).context(Interrupted)?;
     Ok(rec.entry)
 }

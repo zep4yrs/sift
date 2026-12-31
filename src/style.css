@@ -1548,7 +1548,7 @@ button:enabled:hover > .checkmark {
   align-items: center;
 }
 .history-grid {
-  grid-template-columns: 22px minmax(0, 1.35fr) minmax(0, 1fr) minmax(115px, 0.6fr) 78px 28px;
+  grid-template-columns: 22px minmax(0, 1.35fr) minmax(0, 1fr) minmax(115px, 0.6fr) 136px 28px;
 }
 .review-grid {
   grid-template-columns: 22px minmax(0, 1.05fr) minmax(0, 1.17fr) minmax(0, 0.86fr) 68px 28px;
@@ -1653,6 +1653,12 @@ button:enabled:hover > .checkmark {
 .state.restoring,
 .state.prepared {
   color: #c25322;
+}
+.state.moved.undo-failed {
+  color: #ab680a;
+}
+.info-lines small.undo-failed-reason {
+  color: #ab680a;
 }
 .state.review,
 .state.waiting {
