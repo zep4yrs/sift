@@ -14,42 +14,61 @@ concurrency:
   group: windows-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
 jobs:
   verify:
-    # Retest windows-latest once the hosted WebView2 issue is resolved.
-    # https://github.com/actions/runner-images/issues/14738
-    runs-on: windows-2022
+    # The Server 2022 runner failed to load the bundled OCR and semantic models.
+    runs-on: windows-latest
     timeout-minutes: 55
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
-      - name: Prepare the Rust toolchain
+      - &rust
+        name: Prepare the Rust toolchain
         shell: pwsh
         run: |
           rustup default stable-msvc
           rustup component add clippy rustfmt
           rustc -Vv
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - &cargo-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-      - name: Install frontend dependencies
+      - &dependencies
+        name: Install frontend dependencies
         run: npm ci --no-audit --no-fund
       - name: Check distribution metadata
         run: node scripts/verify-source.mjs
       - name: TypeScript, Rust formatting, Clippy, standard and Lite tests
         run: npm test
+
+  home-layout:
+    # Retest windows-latest once the hosted WebView2 issue is resolved.
+    # https://github.com/actions/runner-images/issues/14738
+    runs-on: windows-2022
+    timeout-minutes: 55
+    steps:
+      - *checkout
+      - *node
+      - *rust
+      - *cargo-cache
+      - *dependencies
+      - name: Build the desktop frontend
+        run: npm run build
       - name: Build the isolated desktop test host
         run: cargo build --locked --features custom-protocol --manifest-path src-tauri/Cargo.toml
       - name: Check the painted ring and home controls in WebView2
