@@ -450,6 +450,14 @@ pub struct Item {
     /// Kernel-classified reason why an automatic move did not happen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<AutoCondition>,
+    #[serde(default)]
+    pub preview_version: String,
+    /// Kernel-computed stable identity of this file at its path: path key plus
+    /// the complete file Stamp (object, size, modified, created, directory).
+    /// Frontends use it to carry a selection across rescans only for the same
+    /// unchanged file.
+    #[serde(default)]
+    pub identity: String,
 }
 impl Item {
     pub fn block(&mut self, s: State, why: impl ToString) {

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, Search, FolderOpen, CornerDownRight, Layers3, X } from 'lucide-react'
-import { IconBtn, KindIcon, Overlay } from './ui'
-import { basename, dirname, readable, bytes, type Snapshot, type Item, type Entry } from './api'
+import { FileDetail } from './Detail'
+import { IconBtn, KindIcon, Overlay, type Task } from './ui'
+import { basename, call, dirname, readable, bytes, type Snapshot, type Item, type Entry } from './api'
 
 export function Steps({
   total,
@@ -156,36 +157,107 @@ export function DossierBrowser({
     </>
   )
 }
-type SummaryRow = Pick<Item, 'id' | 'directory' | 'kind' | 'size'> & { from: string; to: string }
+type SummaryRow = Pick<Item, 'id' | 'directory' | 'kind' | 'size'> & {
+  name: string
+  from: string
+  to: string
+  item?: Item
+}
+function CommitDetail({
+  item,
+  s,
+  task,
+  close,
+}: {
+  item: Item
+  s: Snapshot
+  task?: Task
+  close: () => void
+}) {
+  const locate = () => {
+    const work = () => call('locate', { id: item.id, history: false })
+    if (task) void task('', work)
+    else void work().catch(() => {})
+  }
+  return (
+    <FileDetail
+      item={item}
+      s={s}
+      close={close}
+      locate={locate}
+      plan={
+        <>
+          <dl className="details">
+            <dt>来源</dt>
+            <dd>
+              {readable(dirname(item.from), s)}
+              {!item.directory && ' · ' + bytes(item.size)}
+            </dd>
+            <dt>归档去向</dt>
+            <dd>{item.to ? readable(item.to, s) : '保持原位'}</dd>
+            <dt>当前判断</dt>
+            <dd>{item.reason}</dd>
+            {item.insight.title && (
+              <>
+                <dt>识别标题</dt>
+                <dd>{item.insight.title}</dd>
+              </>
+            )}
+            {item.group && (
+              <>
+                <dt>建议分组</dt>
+                <dd>{item.group}</dd>
+              </>
+            )}
+          </dl>
+          <p className="hint">确认移动前可切换到「查看内容」只读预览原件，预览不会改动文件或整理方案。</p>
+        </>
+      }
+      actions={
+        <div className="actions">
+          <button className="secondary" onClick={close}>
+            返回清单
+          </button>
+        </div>
+      }
+    />
+  )
+}
 export function BatchList({
   plan,
   s,
   proceed,
   label,
+  task,
 }: {
   plan: { kind: 'commit'; rows: Item[] } | { kind: 'undo'; ids: string[] }
   s: Snapshot
   proceed: (disabled: boolean) => React.ReactNode
   label: string
+  task?: Task
 }) {
   const [page, setPage] = useState(0)
   const [query, setQuery] = useState('')
+  const [detail, setDetail] = useState<Item | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const rows = useMemo<SummaryRow[]>(() => {
     if (plan.kind === 'commit')
       return plan.rows.map((i) => ({
         id: i.id,
+        name: i.name || basename(i.from),
         kind: i.kind,
         directory: i.directory,
         size: i.size,
         from: i.from,
         to: i.to || '',
+        item: i,
       }))
     const set = new Set(plan.ids)
     return s.entries
       .filter((e) => set.has(e.id))
       .map((e: Entry) => ({
         id: e.id,
+        name: basename(e.destination),
         kind: e.kind,
         directory: e.directory,
         size: e.size,
@@ -255,11 +327,28 @@ export function BatchList({
               <strong title={i.from}>{basename(i.from)}</strong>
               <small title={i.to}>→ {i.to ? readable(i.to, s) : '保持原位'}</small>
             </div>
+            {i.item && (
+              <IconBtn
+                label={'查看 ' + i.name + ' 的详情'}
+                icon={ChevronRight}
+                size={16}
+                onClick={() => setDetail(i.item ?? null)}
+              />
+            )}
           </div>
         ))}
         {!filtered.length && <p className="summary-facts">没有匹配项</p>}
       </div>
       {proceed(!!condition || incomplete || !rows.length)}
+      {detail && (
+        <CommitDetail
+          key={detail.id + detail.previewVersion}
+          item={detail}
+          s={s}
+          task={task}
+          close={() => setDetail(null)}
+        />
+      )}
     </>
   )
 }

@@ -195,6 +195,20 @@ export interface Item {
   scope: string
   automatic: boolean
   remaining: number
+  previewVersion: string
+  identity: string
+}
+export interface PreviewResult {
+  kind: 'image' | 'text' | 'pdf'
+  mime?: string
+  data?: string
+  text?: string
+  encoding?: string
+  truncated?: boolean
+  width?: number
+  height?: number
+  pages?: number
+  limit?: number
 }
 export interface Entry {
   id: string
@@ -269,6 +283,7 @@ export interface Snapshot {
   sampleReady: boolean
   autoStart: boolean
   autoSort: AutoSort | null
+  previewReads?: number
 }
 export const native = isTauri()
 export const frame = native ? getCurrentWindow() : null

@@ -1938,6 +1938,151 @@ button:enabled:hover > .checkmark {
   user-select: text;
   word-break: break-all;
 }
+.detail-tabs {
+  display: inline-flex;
+  gap: 2px;
+  margin: 14px 0 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--pale);
+}
+.detail-tabs button {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-size: 13.5px;
+  color: #646a77;
+}
+.detail-tabs button:hover {
+  color: var(--ink);
+  background: #eef0f5;
+}
+.detail-tabs button.selected {
+  background: #fff;
+  color: var(--ink);
+  font-weight: 560;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.detail-content {
+  padding-top: 12px;
+}
+.content-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 560;
+  color: var(--ink);
+}
+.preview-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.preview-head small {
+  color: #7e8491;
+  font-size: 12.5px;
+  font-weight: 420;
+  min-width: 0;
+}
+.preview-head button {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.preview-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 128px;
+  padding: 16px;
+  border: 1px solid #dfe1e7;
+  border-radius: 12px;
+  text-align: center;
+  font-size: 13.5px;
+  color: #585f6f;
+  line-height: 1.6;
+}
+.preview-loading {
+  flex-direction: row;
+}
+.preview-error {
+  align-items: flex-start;
+  text-align: left;
+  background: #fff4ef;
+  border-color: #f0d5ca;
+  color: #ab341f;
+}
+.preview-error strong {
+  font-weight: 600;
+}
+.preview-error p {
+  user-select: text;
+  word-break: break-word;
+}
+.preview-error small {
+  color: #7c6259;
+  font-size: 12.5px;
+}
+.preview-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: #676b78;
+  font-variant-numeric: tabular-nums;
+}
+.preview-note {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #7e8491;
+}
+.preview-text {
+  max-height: 32vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 11px 13px;
+  border: 1px solid #dfe1e7;
+  border-radius: 11px;
+  background: #f7f8fa;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  color: #15161b;
+}
+.preview-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-height: 40vh;
+  overflow: hidden;
+  border: 1px solid #dfe1e7;
+  border-radius: 12px;
+  background: #f7f8fa;
+}
+.preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 40vh;
+  object-fit: contain;
+}
+.summary-list > div .icon-btn {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
 .inline-link {
   position: absolute;
   right: 1px;
