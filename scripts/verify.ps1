@@ -21,6 +21,7 @@ try{
     if($Ui -or $Upgrade -or $Install){Invoke-SiftCheck 'cargo.exe' (@('build','--locked','--features','custom-protocol')+$manifest)}
     if($Upgrade){Invoke-SiftCheck 'python.exe' @('tests/upgrade.py')}
     if($Ui){
+        Invoke-SiftCheck 'python.exe' @('tests/home_layout.py')
         $cases=@('compact','misgroup','onboarding','full','stress','background','recall','twins','many','habits','media','installer_error')
         if($Vision){$cases+='ai'}
         foreach ($case in $cases){

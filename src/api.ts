@@ -214,6 +214,8 @@ export interface Entry {
   directory: boolean
   size: number
   reverted: number | null
+  undoError?: string
+  undoFailedAt?: number | null
 }
 export interface IndexStatus {
   phase: 'idle' | 'running' | 'paused' | 'finished'

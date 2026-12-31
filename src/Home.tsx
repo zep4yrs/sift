@@ -432,7 +432,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
                   {focusItem ? (
                     <>
                       <strong>{focusItem.name}</strong>
-                      <span>仍在原位</span>
+                      <span className="receipt-status">仍在原位</span>
                     </>
                   ) : (
                     <strong>{focus.title}</strong>

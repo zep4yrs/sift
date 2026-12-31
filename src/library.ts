@@ -247,7 +247,7 @@ export function compileQuery(raw: string, now = new Date()) {
       archiveOnly.push(label)
     }
   }
-  const status = take(/已撤销|已恢复|已还原|已归档|已整理|需复核/)
+  const status = take(/撤销未完成|已撤销|已恢复|已还原|已归档|已整理|需复核/)
   const how = take(/自动(?:归档|整理|移动)|手动(?:归档|整理|确认|移动)/)
   const period = take(dates),
     range = period ? calendar(period, now) : null
@@ -348,9 +348,11 @@ export function compileQuery(raw: string, now = new Date()) {
       status &&
       (status === '需复核'
         ? r.status !== 'conflict'
-        : reversed
-          ? r.status !== 'undone'
-          : r.status !== 'moved')
+        : status === '撤销未完成'
+          ? r.status !== 'moved' || !r.undoError
+          : reversed
+            ? r.status !== 'undone'
+            : r.status !== 'moved')
     )
       return false
     if (how && r.automatic !== how.startsWith('自动')) return false

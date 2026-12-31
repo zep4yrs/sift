@@ -235,6 +235,324 @@ fn old_files_no_write_batch_and_safe_undo() {
     );
 }
 #[test]
+fn undo_failure_is_recorded_per_entry_persisted_and_cleared_on_retry() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for n in ["keepA.txt", "keepB.txt", "okC.txt"] {
+        fs::write(d.join("下载").join(n), format!("original {n}")).unwrap();
+    }
+    start(&mut app, |_| {});
+    let ids: Vec<_> = app
+        .scan(0)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(app.commit(&ids, false).unwrap().done, 3);
+    for (n, body) in [
+        ("keepA.txt", "placeholder A"),
+        ("keepB.txt", "placeholder B"),
+    ] {
+        let p = d.join("下载").join(n);
+        assert!(!p.exists());
+        fs::write(p, body).unwrap();
+    }
+    let entries = app.state().unwrap().entries;
+    assert!(entries
+        .iter()
+        .all(|e| e.status == "moved" && e.undo_error.is_empty() && e.undo_failed_at.is_none()));
+    let ids: Vec<_> = entries.into_iter().map(|e| e.id).collect();
+    let before = now();
+    let report = app.undo(&ids).unwrap();
+    let after = now();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    assert_eq!(report.stopped, 0);
+    assert_eq!(report.issues.len(), 2, "{:?}", report.issues);
+    assert!(
+        report.issues.iter().all(|i| i.contains("原名被占用")),
+        "{:?}",
+        report.issues
+    );
+    for (n, placeholder) in [
+        ("keepA.txt", "placeholder A"),
+        ("keepB.txt", "placeholder B"),
+    ] {
+        assert_eq!(
+            fs::read_to_string(d.join("下载").join(n)).unwrap(),
+            placeholder
+        );
+        assert_eq!(
+            fs::read_to_string(d.join(r"文档\来自下载").join(n)).unwrap(),
+            format!("original {n}")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(d.join(r"下载\okC.txt")).unwrap(),
+        "original okC.txt"
+    );
+    assert!(!d.join(r"文档\来自下载\okC.txt").exists());
+    let check_state = |app: &Engine, before: i64, after: i64| {
+        let entries = app.state().unwrap().entries;
+        assert_eq!(entries.len(), 3);
+        for e in entries {
+            if label(&e.source) == "okC.txt" {
+                assert_eq!(e.status, "undone");
+                assert!(e.reverted.is_some());
+                assert!(e.undo_error.is_empty());
+                assert_eq!(e.undo_failed_at, None);
+            } else {
+                assert_eq!(e.status, "moved", "{e:?}");
+                assert!(e.undo_error.contains("原名被占用"), "{e:?}");
+                let at = e.undo_failed_at.unwrap();
+                assert!(at >= before && at <= after, "{e:?}");
+            }
+        }
+    };
+    check_state(&app, before, after);
+    let keep_a = app
+        .state()
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|e| label(&e.source) == "keepA.txt")
+        .unwrap();
+    let keep_b = app
+        .state()
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|e| label(&e.source) == "keepB.txt")
+        .unwrap();
+    drop(app);
+    let mut app = app_at(d);
+    check_state(&app, before, after);
+    fs::rename(d.join("下载\\keepA.txt"), d.join("keepA-placeholder.bak")).unwrap();
+    fs::rename(d.join("下载\\keepB.txt"), d.join("keepB-placeholder.bak")).unwrap();
+    let report = app.undo(std::slice::from_ref(&keep_a.id)).unwrap();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    let entries = app.state().unwrap().entries;
+    let a = entries.iter().find(|e| e.id == keep_a.id).unwrap();
+    assert_eq!(a.status, "undone");
+    assert!(a.reverted.is_some());
+    assert!(a.undo_error.is_empty());
+    assert_eq!(a.undo_failed_at, None);
+    let b = entries.iter().find(|e| e.id == keep_b.id).unwrap();
+    assert_eq!(b.status, "moved");
+    assert!(b.undo_error.contains("原名被占用"));
+    assert_eq!(b.undo_failed_at, keep_b.undo_failed_at);
+    assert_eq!(
+        fs::read_to_string(d.join("下载\\keepA.txt")).unwrap(),
+        "original keepA.txt"
+    );
+    let report = app.undo(std::slice::from_ref(&keep_b.id)).unwrap();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    let b = app
+        .state()
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|e| e.id == keep_b.id)
+        .unwrap();
+    assert_eq!(b.status, "undone");
+    assert!(b.reverted.is_some());
+    assert!(b.undo_error.is_empty());
+    assert_eq!(b.undo_failed_at, None);
+    assert_eq!(
+        fs::read_to_string(d.join("下载\\keepB.txt")).unwrap(),
+        "original keepB.txt"
+    );
+    assert!(!d.join(r"文档\来自下载\keepB.txt").exists());
+}
+
+#[test]
+fn modified_archived_content_undo_failure_is_persisted() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载\\edited.txt");
+    let destination = d.join(r"文档\来自下载\edited.txt");
+    fs::write(&source, "original").unwrap();
+    start(&mut app, |_| {});
+    let plan_id = app.scan(0).unwrap().items.remove(0).id;
+    assert_eq!(app.commit(&[plan_id], false).unwrap().done, 1);
+    let id = app.state().unwrap().entries.remove(0).id;
+    fs::write(&destination, "edited after archive").unwrap();
+    let before = now();
+    let report = app.undo(&[id]).unwrap();
+    let after = now();
+    assert_eq!(report.done, 0);
+    assert_eq!(report.stopped, 0);
+    assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
+    assert!(report.issues[0].contains("已被编辑"), "{:?}", report.issues);
+    let entry = app.state().unwrap().entries.remove(0);
+    assert_eq!(entry.status, "moved");
+    assert_eq!(entry.note, "");
+    assert!(entry.undo_error.contains("已被编辑"), "{entry:?}");
+    let failed_at = entry.undo_failed_at.unwrap();
+    let failed_error = entry.undo_error.clone();
+    assert!(failed_at >= before && failed_at <= after);
+    assert!(!source.exists());
+    assert_eq!(
+        fs::read_to_string(&destination).unwrap(),
+        "edited after archive"
+    );
+    drop(app);
+    let app = app_at(d);
+    let entry = app.state().unwrap().entries.remove(0);
+    assert_eq!(entry.status, "moved");
+    assert_eq!(entry.undo_error, failed_error);
+    assert!(entry.undo_error.contains("已被编辑"), "{entry:?}");
+    assert_eq!(entry.undo_failed_at, Some(failed_at));
+}
+
+#[test]
+fn legacy_entry_without_undo_fields_loads_and_undoes() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载\\legacy.txt");
+    let destination = d.join(r"文档\来自下载\legacy.txt");
+    fs::write(&source, "legacy").unwrap();
+    start(&mut app, |_| {});
+    let plan_id = app.scan(0).unwrap().items.remove(0).id;
+    assert_eq!(app.commit(&[plan_id], false).unwrap().done, 1);
+    let rec = app.db.records(false).unwrap().remove(0);
+    let id = rec.entry.id.clone();
+    let mut value = serde_json::to_value(&rec).unwrap();
+    let entry = value["entry"].as_object_mut().unwrap();
+    entry.remove("undoError");
+    entry.remove("undoFailedAt");
+    assert!(!entry.contains_key("undoError"));
+    assert!(!entry.contains_key("undoFailedAt"));
+    let legacy = serde_json::to_string(&value).unwrap();
+    assert!(!legacy.contains("undoError"));
+    {
+        let fixture = rusqlite::Connection::open(d.join("lab.db")).unwrap();
+        fixture
+            .execute(
+                "UPDATE journal SET data=? WHERE id=?",
+                rusqlite::params![legacy, id],
+            )
+            .unwrap();
+    }
+    drop(app);
+    let mut app = app_at(d);
+    let entries = app.state().unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].undo_error.is_empty());
+    assert_eq!(entries[0].undo_failed_at, None);
+    let report = app.undo(&[id]).unwrap();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "legacy");
+    assert!(!destination.exists());
+}
+
+#[test]
+fn interrupted_undo_keeps_conflict_review_flow_without_undo_failure() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    let source = d.join("下载\\interrupt.txt");
+    let destination = d.join(r"文档\来自下载\interrupt.txt");
+    fs::write(&source, "original").unwrap();
+    start(&mut app, |_| {});
+    let plan_id = app.scan(0).unwrap().items.remove(0).id;
+    assert_eq!(app.commit(&[plan_id], false).unwrap().done, 1);
+    let id = app.state().unwrap().entries.remove(0).id;
+    let fixture = rusqlite::Connection::open(d.join("lab.db")).unwrap();
+    fixture
+        .execute_batch("CREATE TRIGGER fail_undo_finish BEFORE UPDATE ON journal WHEN NEW.status='undone' BEGIN SELECT RAISE(ABORT,'simulated full disk'); END;")
+        .unwrap();
+    let report = app.undo(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(report.done, 0);
+    assert_eq!(report.issues.len(), 1, "{:?}", report.issues);
+    assert!(
+        report.issues[0].contains("需复核") || report.issues[0].contains("暂停"),
+        "{:?}",
+        report.issues
+    );
+    assert!(app.paused);
+    let stored = app.db.record(&id).unwrap().entry;
+    assert_eq!(stored.status, "restoring");
+    assert!(stored.undo_error.is_empty());
+    assert_eq!(stored.undo_failed_at, None);
+    let entry = app.state().unwrap().entries.remove(0);
+    assert_eq!(entry.status, "conflict");
+    assert!(entry.undo_error.is_empty());
+    fixture
+        .execute_batch("DROP TRIGGER fail_undo_finish")
+        .unwrap();
+    drop(fixture);
+    drop(app);
+    let app = app_at(d);
+    let entry = app.state().unwrap().entries.remove(0);
+    assert_eq!(entry.status, "undone");
+    assert!(entry.undo_error.is_empty());
+    assert_eq!(entry.undo_failed_at, None);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "original");
+    assert!(!destination.exists());
+}
+
+#[test]
+fn undo_failure_persistence_error_is_reported_and_pauses() {
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    for n in ["blocked.txt", "other.txt"] {
+        fs::write(d.join("下载").join(n), format!("original {n}")).unwrap();
+    }
+    start(&mut app, |_| {});
+    let ids: Vec<_> = app
+        .scan(0)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.id)
+        .collect();
+    assert_eq!(app.commit(&ids, false).unwrap().done, 2);
+    fs::write(d.join("下载\\blocked.txt"), "placeholder").unwrap();
+    let entries = app.state().unwrap().entries;
+    let blocked = entries
+        .iter()
+        .find(|e| label(&e.source) == "blocked.txt")
+        .unwrap()
+        .clone();
+    let other = entries
+        .iter()
+        .find(|e| label(&e.source) == "other.txt")
+        .unwrap()
+        .clone();
+    let fixture = rusqlite::Connection::open(d.join("lab.db")).unwrap();
+    fixture
+        .execute_batch("CREATE TRIGGER fail_mark BEFORE UPDATE ON journal WHEN OLD.status='moved' AND NEW.status='moved' BEGIN SELECT RAISE(ABORT,'simulated full disk'); END;")
+        .unwrap();
+    let report = app.undo(&[blocked.id.clone(), other.id.clone()]).unwrap();
+    assert_eq!(report.done, 0);
+    assert_eq!(report.stopped, 1);
+    assert!(app.paused);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|i| i.contains("未能记录撤销失败原因")),
+        "{:?}",
+        report.issues
+    );
+    let stored = app.db.record(&blocked.id).unwrap().entry;
+    assert_eq!(stored.status, "moved");
+    assert!(stored.undo_error.is_empty());
+    assert!(d.join(r"文档\来自下载\other.txt").exists());
+    assert!(!d.join(r"下载\other.txt").exists());
+    fixture.execute_batch("DROP TRIGGER fail_mark").unwrap();
+}
+
+#[test]
 fn revalidate_manual_directory_and_parent_identity() {
     let tmp = tempdir().unwrap();
     let d = tmp.path();
