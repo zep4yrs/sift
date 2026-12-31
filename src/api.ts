@@ -167,6 +167,31 @@ export interface AutoSort {
   last: AutoDone | null
   legacyFiles: number
 }
+export interface GuideAction {
+  id: string
+  label: string
+}
+export interface GuideState {
+  version: number
+  status: 'not_started' | 'skipped' | 'completed'
+  dismissed: boolean
+  skipped: boolean
+  completed: boolean
+  legacy: boolean
+  located: boolean
+  searched: boolean
+  step: string
+  title: string
+  detail: string
+  actions: GuideAction[]
+  entryId: string | null
+  oldName: string
+  newName: string
+  place: string
+  restoredPlace: string
+  destination: string
+  source: string
+}
 export interface Item {
   existing: boolean
   id: string
@@ -283,6 +308,7 @@ export interface Snapshot {
   sampleReady: boolean
   autoStart: boolean
   autoSort: AutoSort | null
+  guide: GuideState
   previewReads?: number
 }
 export const native = isTauri()

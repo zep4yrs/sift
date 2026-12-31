@@ -1,6 +1,6 @@
 """Operate a debug Tauri process with its own disposable profile and local WebView2 session."""
 from __future__ import annotations
-import argparse, base64, os, re, struct, subprocess, tempfile, time, socket, json, sys, traceback, urllib.request, hashlib, shutil
+import argparse, base64, os, re, struct, subprocess, tempfile, time, socket, json, sys, traceback, urllib.request, sqlite3, hashlib, shutil
 sys.stdout.reconfigure(encoding="utf-8",errors="replace")
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
@@ -48,7 +48,481 @@ def capture(p,name,delay=500):
     p.screenshot(path=str(OUT/(name+".png")),animations="allow",scale="css")
     print(name,p.locator("body").inner_text()[:190].replace("\n"," · "),flush=True)
 
+def close_test(proc, browser, p):
+    try:
+        p.evaluate("() => { window.__TAURI_INTERNALS__.invoke('request', {req:{op:'exit'}}).catch(()=>{}); }")
+        proc.wait(timeout=5)
+    except Exception:
+        if proc.poll() is None:
+            proc.terminate(); proc.wait(timeout=6)
+    try:
+        browser.close()
+    except Exception:
+        pass
+    time.sleep(0.6)
+
+
+def app_state(p):
+    return p.evaluate("() => window.__TAURI_INTERNALS__.invoke('request',{req:{op:'state'}})")
+
+
+def finish_setup(p, click, button, doc_auto=False, grace="10"):
+    click("开始设置")
+    click("下一步")  # routes
+    if doc_auto:
+        sw=p.get_by_role("switch",name="文档按类型自动移动")
+        if sw.get_attribute("aria-checked")!="true":
+            sw.click()
+    click("下一步")  # auto degree
+    p.get_by_label("下载后等待时间").select_option(grace)
+    click("下一步")  # recognition
+    click("下一步")  # samples
+    click("确认样例")
+    click("开始只读试跑")
+    p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+    click("完成设置并启用")
+
+
+def run_guide():
+    with tempfile.TemporaryDirectory(prefix="SiftGuide-",ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
+        base=Path(tmp)
+        errors=[]
+        def open_at(root):
+            for attempt in range(3):
+                try:
+                    proc,browser,p=open_test(root,pw.chromium)
+                    break
+                except RuntimeError:
+                    if attempt==2: raise
+                    time.sleep(1.0)
+            p.on('pageerror',lambda e:errors.append(e.stack))
+            p._sift_session=p.context.new_cdp_session(p)
+            p._sift_session.send("Emulation.setDeviceMetricsOverride",{"width":900,"height":630,"deviceScaleFactor":1,"mobile":False})
+            button=lambda name:p.get_by_role("button",name=name,exact=True)
+            click=lambda name:button(name).first.click()
+            return proc,browser,p,button,click
+        def check_layout(p,tag,guide=True):
+            rows=[]
+            for w,h in ((900,630),(1200,784)):
+                p._sift_session.send("Emulation.setDeviceMetricsOverride",{"width":w,"height":h,"deviceScaleFactor":1,"mobile":False})
+                p.wait_for_timeout(260)
+                ring=p.locator(".ring-canvas").bounding_box()
+                act=p.locator(".activity-zone").bounding_box()
+                foot=p.locator(".home-foot").bounding_box()
+                assert ring and act and foot,(tag,w,h)
+                assert act["x"]>=0 and act["x"]+act["width"]<=w+0.5,(tag,w,h,act)
+                assert act["y"]>=ring["y"]+ring["height"]-0.5,(tag,w,h,"ring",ring,"act",act)
+                assert act["y"]+act["height"]<=foot["y"]+1,(tag,w,h,"act",act,"foot",foot)
+                card=p.locator(".guide-card")
+                if guide:
+                    expect(card).to_be_visible()
+                    c=card.bounding_box()
+                    assert c["x"]>=0 and c["x"]+c["width"]<=w+0.5,(tag,w,h,c)
+                    assert c["y"]>=ring["y"]+ring["height"]-0.5,(tag,w,h,"card",c,"ring",ring)
+                    assert c["y"]+c["height"]<=foot["y"]+1,(tag,w,h,c,foot)
+                    clip=card.evaluate("(el)=>({sw:el.scrollWidth,cw:el.clientWidth,sh:el.scrollHeight,ch:el.clientHeight})")
+                    assert clip["sw"]<=clip["cw"]+1 and clip["sh"]<=clip["ch"]+1,(tag,w,h,clip)
+                else:
+                    expect(card).to_have_count(0)
+                receipts=p.locator(".receipt")
+                for i in range(receipts.count()):
+                    r=receipts.nth(i).bounding_box()
+                    if r:
+                        assert r["y"]>=ring["y"]+ring["height"]-0.5,(tag,w,h,"receipt",r,"ring",ring)
+                        assert r["y"]+r["height"]<=foot["y"]+1,(tag,w,h,"receipt",r,foot)
+                rows.append((w,h,round(ring["y"]+ring["height"],1),round(act["y"],1),round(act["y"]+act["height"],1),round(foot["y"],1)))
+            p._sift_session.send("Emulation.setDeviceMetricsOverride",{"width":900,"height":630,"deviceScaleFactor":1,"mobile":False})
+            p.wait_for_timeout(160)
+            print("layout",tag,rows,flush=True)
+        def wait_file(path,timeout=30000):
+            deadline=time.time()+timeout/1000
+            while time.time()<deadline:
+                if path.exists(): return
+                p.wait_for_timeout(250)
+            raise AssertionError(f"file not found: {path}")
+        def hold_pending(p,click,name):
+            p.locator(".receipt .auto-action").filter(has_text="查看待核对项").first.click()
+            expect(p.locator(".files-title h1")).to_have_text("待核对")
+            p.get_by_role("button",name="选择 "+name,exact=True).click()
+            p.locator(".bottom-actions button.secondary").filter(has_text="保留原位").click()
+            expect(p.locator(".toast")).to_contain_text("已保留原位",timeout=10000)
+            p.locator(".brand").click()
+            expect(p.locator(".home-foot")).to_be_visible()
+
+        # ---- 3A path 1: lab sample download, find by old name, undo restores ----
+        root=base/"lab"; root.mkdir()
+        proc,browser,p,button,click=open_at(root)
+        try:
+            expect(p.locator(".guide-card")).to_contain_text("开始设置")
+            expect(p.locator(".guide-card")).to_contain_text("用样本体验")
+            expect(p.locator(".guide-card")).to_contain_text("个人目录")
+            expect(p.locator(".guide-card")).to_contain_text("独立体验区")
+            st=app_state(p)
+            assert st["guide"]["status"]=="not_started" and not st["guide"]["dismissed"]
+            check_layout(p,"welcome",True)
+            capture(p,"80-guide-welcome")
+            click("用样本体验")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","lab_download",timeout=30000)
+            expect(button("模拟下载 D 卷")).to_have_count(1)
+            lab=root/"profile"/"体验区"
+            personal=root/"模拟用户"/"下载"
+            assert list(personal.iterdir())==[]
+            check_layout(p,"lab_download",True)
+            capture(p,"81-guide-lab")
+            click("模拟下载 D 卷")
+            expect(p.locator(".guide-card")).to_have_count(0,timeout=8000)
+            expect(p.locator(".receipt").get_by_text("004.pdf")).to_be_visible(timeout=8000)
+            expect(p.locator(".receipt")).to_contain_text("还需等",timeout=12000)
+            assert list(personal.iterdir())==[]
+            check_layout(p,"lab_waiting",False)
+            target=lab/"文档"/"学习"/"线性代数"/"期末模拟试卷"/"线性代数期末模拟试卷_D卷.pdf"
+            wait_file(target,27000)
+            assert target.read_bytes()==(ROOT/"src-tauri"/"fixtures"/"linear.pdf").read_bytes()
+            assert not (lab/"下载"/"004.pdf").exists()
+            assert list(personal.iterdir())==[]
+            # Pending lab seed files keep the guide yielded to the auto status.
+            expect(p.locator(".guide-card")).to_have_count(0)
+            click("整理历史")
+            p.locator("input[type=search]").fill("004.pdf")
+            expect(p.locator(".file-line")).to_have_count(1)
+            expect(p.locator(".file-line")).to_contain_text("线性代数期末模拟试卷_D卷.pdf")
+            p.locator(".file-line .file-identity").first.click()
+            expect(p.get_by_role("dialog")).to_contain_text("归档记录")
+            click("撤销此项")
+            expect(p.get_by_role("dialog")).to_contain_text("撤销 1 项")
+            click("确认撤销")
+            expect(p.locator(".file-line .state")).to_have_text("已撤销",timeout=12000)
+            assert not target.exists()
+            assert (lab/"下载"/"004.pdf").read_bytes()==(ROOT/"src-tauri"/"fixtures"/"linear.pdf").read_bytes()
+            assert list(personal.iterdir())==[]
+            p.locator(".brand").click()
+            click("退出体验")
+            expect(button("开始设置")).to_be_visible(timeout=20000)
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","welcome",timeout=8000)
+            st=app_state(p)
+            assert not st["active"] and not st["lab"]
+            assert st["guide"]["status"]=="not_started" and not st["guide"]["completed"] and not st["guide"]["dismissed"]
+            assert list(personal.iterdir())==[]
+            click("跳过引导")
+            expect(p.locator(".guide-card")).to_have_count(0,timeout=8000)
+            expect(button("开始设置")).to_be_visible()
+            expect(button("用样本体验")).to_be_visible()
+            st=app_state(p)
+            assert not st["active"] and st["guide"]["status"]=="skipped" and st["guide"]["skipped"] and st["guide"]["dismissed"]
+            print("PASS guide 3A lab flow and independent personal guide",flush=True)
+        finally:
+            close_test(proc,browser,p)
+
+        # ---- 3A path 2 + scenario A: empty dir, direct copy, waiting download ----
+        root=base/"empty"; root.mkdir()
+        proc,browser,p,button,click=open_at(root)
+        try:
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","welcome",timeout=13000)
+            finish_setup(p,click,button,doc_auto=True,grace="10")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","empty_inbox",timeout=20000)
+            expect(p.locator(".guide-card")).to_contain_text("没有旧文件")
+            expect(p.locator(".guide-card")).to_contain_text("新下载")
+            expect(p.locator(".guide-card")).to_contain_text("自动移动：文档")
+            expect(p.locator(".guide-card")).to_contain_text("等待 10 秒")
+            expect(button("用样本体验")).to_be_visible()
+            personal=root/"模拟用户"/"下载"
+            assert list(personal.iterdir())==[]
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==0 and st["guide"]["step"]=="empty_inbox"
+            check_layout(p,"empty_inbox",True)
+            capture(p,"86-guide-empty")
+            # Pause owns the status slot; the guide hides and returns after resume.
+            p.locator(".live-caption").click()
+            expect(p.locator(".live-caption")).to_contain_text("已暂停",timeout=5000)
+            expect(p.locator(".guide-card")).to_have_count(0,timeout=5000)
+            check_layout(p,"paused",False)
+            capture(p,"87-guide-paused")
+            p.locator(".live-caption").click()
+            expect(p.locator(".live-caption")).to_contain_text("自动整理中",timeout=8000)
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","empty_inbox",timeout=8000)
+            # The lab entry keeps personal progress separate and yields to auto status there.
+            click("用样本体验")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","lab_download",timeout=30000)
+            expect(p.locator(".lab-sigil")).to_be_visible()
+            assert list(personal.iterdir())==[]
+            check_layout(p,"lab_entry",True)
+            click("退出体验")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","empty_inbox",timeout=20000)
+            st=app_state(p)
+            assert st["active"] and not st["lab"] and st["guide"]["step"]=="empty_inbox" and not st["guide"]["dismissed"]
+            assert list(personal.iterdir())==[]
+            # A: direct copy -> blocked pending; never called an old file, guide yields.
+            (personal/"direct.pdf").write_bytes(b"direct-copy")
+            expect(p.locator(".receipt")).to_contain_text("未检测到下载完成",timeout=15000)
+            expect(p.locator(".guide-card")).to_have_count(0)
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==0
+            assert st["guide"]["step"]=="yield" and st["guide"]["actions"]==[]
+            assert "旧文件" not in p.locator("body").inner_text()
+            check_layout(p,"scenarioA_blocked",False)
+            capture(p,"88-guide-direct-blocked")
+            # A: segmented download waits; receipt shows countdown, guide yields.
+            tmp_dl=personal/"complete.pdf.crdownload"
+            with open(tmp_dl,"wb") as f:
+                f.write(b"chunk-1"); f.flush(); p.wait_for_timeout(700)
+                f.write(b"chunk-2"); f.flush()
+            p.wait_for_timeout(500)
+            assert not (root/"模拟用户"/"文档"/"来自下载"/"complete.pdf").exists()
+            tmp_dl.rename(personal/"complete.pdf")
+            expect(p.locator(".receipt")).to_contain_text("还需等",timeout=6000)
+            expect(p.locator(".guide-card")).to_have_count(0)
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==0
+            assert st["guide"]["step"]=="yield"
+            assert "旧文件" not in p.locator("body").inner_text()
+            check_layout(p,"scenarioA_waiting",False)
+            capture(p,"89-guide-waiting")
+            final=root/"模拟用户"/"文档"/"来自下载"/"complete.pdf"
+            wait_file(final,26000)
+            assert final.read_bytes()==b"chunk-1chunk-2"
+            assert not (personal/"complete.pdf").exists()
+            assert (personal/"direct.pdf").read_bytes()==b"direct-copy"
+            # Clearing the pending copy lets the success guide return with the real destination.
+            hold_pending(p,click,"direct.pdf")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","archived",timeout=13000)
+            expect(p.locator(".guide-card")).to_contain_text("已归档到「文档 / 来自下载」")
+            expect(p.locator(".guide-card")).to_contain_text("complete.pdf")
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==0 and st["guide"]["step"]=="archived"
+            assert "旧文件" not in p.locator("body").inner_text()
+            check_layout(p,"scenarioA_archived",True)
+            capture(p,"90-guide-archived")
+            gbtn=lambda name:p.locator(".guide-card").get_by_role("button",name=name,exact=True)
+            gbtn("撤销").click()
+            expect(p.get_by_role("dialog")).to_contain_text("撤销 1 项")
+            click("确认撤销")
+            expect(p.locator(".toast")).to_contain_text("已恢复 1 项",timeout=12000)
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","restored",timeout=10000)
+            expect(p.locator(".guide-card")).to_contain_text("已恢复到「下载」")
+            assert (personal/"complete.pdf").exists() and not final.exists()
+            st=app_state(p)
+            assert st["guide"]["step"]=="restored"
+            check_layout(p,"restored",True)
+            capture(p,"91-guide-restored")
+            gbtn("完成引导").click()
+            expect(p.locator(".guide-card")).to_have_count(0,timeout=8000)
+            st=app_state(p)
+            assert st["guide"]["status"]=="completed" and st["entries"][0]["status"]=="undone"
+            click("设置")
+            click("偏好")
+            expect(p.locator(".guide-pref")).to_contain_text("已完成")
+            before=app_state(p)
+            click("重新打开引导")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","restored",timeout=13000)
+            after=app_state(p)
+            assert after["guide"]["status"]=="not_started" and after["guide"]["dismissed"]==False
+            assert after["config"]==before["config"] and after["entries"]==before["entries"]
+            check_layout(p,"reopened",True)
+            capture(p,"92-guide-reopened")
+            print("PASS guide scenario A (empty -> direct copy -> waiting) and layout",flush=True)
+        finally:
+            close_test(proc,browser,p)
+        # Source unavailable stop reason hides the guide behind the notice.
+        with sqlite3.connect(root/"profile"/"sift.sqlite3") as cx:
+            active_row=json.loads(cx.execute("SELECT data FROM kv WHERE k='active'").fetchone()[0])
+            active_row["config"]["sources"].append(str(root/"模拟用户"/"不存在的来源"))
+            cx.execute("UPDATE kv SET data=? WHERE k='active'",(json.dumps(active_row,ensure_ascii=False),))
+            cx.commit()
+        proc,browser,p,button,click=open_at(root)
+        try:
+            expect(p.locator(".notice-bar")).to_contain_text("目录授权需复核",timeout=13000)
+            expect(p.locator(".guide-card")).to_have_count(0)
+            st=app_state(p)
+            assert st["paused"] and st["notices"] and st["guide"]["dismissed"]==False
+            check_layout(p,"source_missing",False)
+            capture(p,"93-guide-source-missing")
+            print("PASS guide unavailable source hides guide behind stop notice",flush=True)
+        finally:
+            close_test(proc,browser,p)
+
+        # ---- 3A path 3: personal profile with old files -> preview/archive/undo failures ----
+        root=base/"old"; root.mkdir()
+        user=root/"模拟用户"; source=user/"下载"
+        source.mkdir(parents=True)
+        for name,body in (("旧资料.txt","old archive sample"),("第二份.txt","second old sample"),("另一份.txt","keep in place sample")):
+            (source/name).write_text(body,encoding="utf-8")
+        proc,browser,p,button,click=open_at(root)
+        try:
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","welcome",timeout=13000)
+            finish_setup(p,click,button)
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","preview_old",timeout=20000)
+            expect(p.locator(".guide-card")).to_contain_text("还有 3 份旧文件")
+            expect(p.locator(".guide-card")).to_contain_text("原名")
+            expect(p.locator(".guide-card")).to_contain_text("保留原位")
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==3 and st["guide"]["step"]=="preview_old"
+            check_layout(p,"preview_old",True)
+            capture(p,"94-guide-old")
+            p.locator(".guide-card").get_by_role("button",name="打开存量预览",exact=True).click()
+            expect(p.locator(".file-line")).to_have_count(3,timeout=15000)
+            row=p.locator(".file-line").filter(has_text="旧资料.txt")
+            expect(row.locator(".file-identity strong")).to_have_text("旧资料.txt")
+            expect(row).to_contain_text("文档 / 来自下载")
+            p.get_by_role("button",name="选择 另一份.txt",exact=True).click()
+            keep=p.locator(".bottom-actions button.secondary").filter(has_text="保留原位")
+            expect(keep).to_be_visible(); keep.click()
+            expect(p.locator(".toast")).to_contain_text("已保留原位",timeout=10000)
+            for name in ("旧资料.txt","第二份.txt"):
+                p.get_by_role("button",name="选择 "+name,exact=True).click()
+            click("确认归档 2 项")
+            expect(p.get_by_role("dialog")).to_contain_text("旧资料.txt")
+            click("确认移动")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","archived",timeout=20000)
+            dest=user/"文档"/"来自下载"/"旧资料.txt"
+            assert dest.read_text(encoding="utf-8")=="old archive sample"
+            assert (user/"文档"/"来自下载"/"第二份.txt").is_file()
+            assert (source/"另一份.txt").read_text(encoding="utf-8")=="keep in place sample"
+            expect(p.locator(".guide-card")).to_contain_text("已归档到「文档 / 来自下载」")
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==1
+            check_layout(p,"archived",True)
+            capture(p,"95-guide-archived")
+            # Two undo failures stay traceable in history; guide shows the count and review entry.
+            (source/"旧资料.txt").write_text("occupied",encoding="utf-8")
+            (source/"第二份.txt").write_text("occupied",encoding="utf-8")
+            click("撤销上次归档")
+            expect(p.get_by_role("dialog")).to_contain_text("撤销 2 项")
+            click("确认撤销")
+            expect(p.locator("dialog")).to_contain_text("2 项需要复核",timeout=12000)
+            expect(p.locator("dialog .issues li")).to_have_count(2)
+            click("知道了")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","conflict",timeout=8000)
+            expect(p.locator(".guide-card")).to_contain_text("有 2 项撤销未完成")
+            expect(p.locator(".guide-card")).to_contain_text("逐条保留失败原因")
+            expect(p.locator(".guide-card").get_by_role("button",name="去复核",exact=True)).to_be_visible()
+            st=app_state(p)
+            failed=[e for e in st["entries"] if e.get("undoError")]
+            assert len(failed)==2,failed
+            assert dest.read_text(encoding="utf-8")=="old archive sample"
+            check_layout(p,"conflict",True)
+            capture(p,"96-guide-conflict")
+            p.locator(".guide-card").get_by_role("button",name="去复核",exact=True).click()
+            expect(p.locator(".files-title h1")).to_have_text("整理历史")
+            expect(p.locator(".state.moved.undo-failed")).to_have_count(2,timeout=10000)
+            assert all(t=="已归档 · 撤销未完成" for t in p.locator(".state.moved.undo-failed").all_text_contents())
+            assert p.locator(".undo-failed-reason").count()==2
+            assert all("原名被占用" in t for t in p.locator(".undo-failed-reason").all_text_contents())
+            capture(p,"97-guide-history-failed")
+            # Skip -> restart quiet -> reopen from settings, history failures untouched.
+            p.locator(".brand").click()
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","conflict",timeout=8000)
+            before=app_state(p)
+            p.locator(".guide-card").get_by_role("button",name="跳过引导",exact=True).click()
+            expect(p.locator(".guide-card")).to_have_count(0,timeout=8000)
+            st=app_state(p)
+            assert st["guide"]["status"]=="skipped" and st["guide"]["dismissed"]
+            assert len([e for e in st["entries"] if e.get("undoError")])==2
+            assert st["config"]==before["config"]
+            capture(p,"98-guide-skipped")
+        finally:
+            close_test(proc,browser,p)
+        proc,browser,p,button,click=open_at(root)
+        try:
+            expect(button("存量预览")).to_be_visible(timeout=13000)
+            expect(p.locator(".guide-card")).to_have_count(0)
+            st=app_state(p)
+            assert st["guide"]["status"]=="skipped" and st["guide"]["dismissed"]
+            assert len([e for e in st["entries"] if e.get("undoError")])==2
+            click("设置")
+            click("偏好")
+            expect(p.locator(".guide-pref")).to_contain_text("已跳过")
+            before=app_state(p)
+            click("重新打开引导")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","conflict",timeout=13000)
+            expect(p.locator(".guide-card")).to_contain_text("有 2 项撤销未完成")
+            st=app_state(p)
+            assert st["guide"]["status"]=="not_started" and st["guide"]["dismissed"]==False and st["guide"]["legacy"]==False
+            assert st["config"]==before["config"] and st["entries"]==before["entries"]
+            assert len([e for e in st["entries"] if e.get("undoError")])==2
+            check_layout(p,"reopened_conflict",True)
+            click("整理历史")
+            expect(p.locator(".state.moved.undo-failed")).to_have_count(2,timeout=10000)
+            assert all(t=="已归档 · 撤销未完成" for t in p.locator(".state.moved.undo-failed").all_text_contents())
+            capture(p,"99-guide-reopened-history")
+            print("PASS guide 3A old files, 2 undo failures and 3B skip/restart/reopen",flush=True)
+        finally:
+            close_test(proc,browser,p)
+
+        # ---- Scenario B: one real old file + new downloads keep legacy count at 1 ----
+        root=base/"mixed"; root.mkdir()
+        user=root/"模拟用户"; source=user/"下载"
+        source.mkdir(parents=True)
+        (source/"old.pdf").write_bytes(b"real-old-file")
+        proc,browser,p,button,click=open_at(root)
+        try:
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","welcome",timeout=13000)
+            finish_setup(p,click,button,doc_auto=True,grace="10")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","preview_old",timeout=20000)
+            expect(p.locator(".guide-card")).to_contain_text("还有 1 份旧文件")
+            expect(p.locator(".home-foot")).to_contain_text("还有 1 份旧文件")
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==1 and st["guide"]["step"]=="preview_old"
+            check_layout(p,"mixed_preview_old",True)
+            capture(p,"100-guide-mixed-old")
+            (source/"direct.pdf").write_bytes(b"direct-copy")
+            expect(p.locator(".receipt")).to_contain_text("未检测到下载完成",timeout=15000)
+            expect(p.locator(".guide-card")).to_have_count(0)
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==1 and st["guide"]["step"]=="yield"
+            body=p.locator("body").inner_text()
+            assert "2 份旧文件" not in body and "还有 1 份旧文件" in body
+            check_layout(p,"mixed_blocked",False)
+            capture(p,"101-guide-mixed-blocked")
+            tmp_dl=source/"complete.pdf.crdownload"
+            with open(tmp_dl,"wb") as f:
+                f.write(b"chunk-1"); f.flush(); p.wait_for_timeout(700)
+                f.write(b"chunk-2"); f.flush()
+            p.wait_for_timeout(500)
+            tmp_dl.rename(source/"complete.pdf")
+            expect(p.locator(".receipt")).to_contain_text("还需等",timeout=6000)
+            expect(p.locator(".guide-card")).to_have_count(0)
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==1 and st["guide"]["step"]=="yield"
+            body=p.locator("body").inner_text()
+            assert "2 份旧文件" not in body and "还有 1 份旧文件" in body
+            check_layout(p,"mixed_waiting",False)
+            capture(p,"102-guide-mixed-waiting")
+            final=user/"文档"/"来自下载"/"complete.pdf"
+            wait_file(final,26000)
+            assert final.read_bytes()==b"chunk-1chunk-2"
+            assert (source/"direct.pdf").exists()
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==1
+            hold_pending(p,click,"direct.pdf")
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","archived",timeout=13000)
+            expect(p.locator(".guide-card")).to_contain_text("已归档到「文档 / 来自下载」")
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==1
+            body=p.locator("body").inner_text()
+            assert "2 份旧文件" not in body and "还有 1 份旧文件" in body
+            check_layout(p,"mixed_archived",True)
+            capture(p,"103-guide-mixed-archived")
+            p.locator(".guide-card").get_by_role("button",name="撤销",exact=True).click()
+            expect(p.get_by_role("dialog")).to_contain_text("撤销 1 项")
+            click("确认撤销")
+            expect(p.locator(".toast")).to_contain_text("已恢复 1 项",timeout=12000)
+            expect(p.locator(".guide-card")).to_have_attribute("data-guide-step","restored",timeout=10000)
+            assert (source/"complete.pdf").exists() and not final.exists()
+            st=app_state(p)
+            assert st["autoSort"]["legacyFiles"]==1
+            check_layout(p,"mixed_restored",True)
+            capture(p,"104-guide-mixed-restored")
+            print("PASS guide scenario B (1 real old file + new downloads)",flush=True)
+        finally:
+            close_test(proc,browser,p)
+        assert not errors,errors
+        print("PASS guide",flush=True)
+
+
 def run(case):
+    if case=="guide":
+        run_guide()
+        return
     with tempfile.TemporaryDirectory(prefix="SiftUX-",ignore_cleanup_errors=True) as root, sync_playwright() as pw:
         if case in ('ai','full') and (ROOT/'.local/glm/assets/sift-vision.exe').is_file():
             os.environ["SIFT_TEST_VISION"]=str(ROOT/'.local/glm/assets')
@@ -147,190 +621,6 @@ def setup_mixed(p,root,click):
     return user,source,trips,packages,other
 
 def exercise(p,root,click,button,case,restart=None):
-    if case=="undo_failed":
-        import sqlite3
-        session=p.context.new_cdp_session(p)
-        session.send("Emulation.setDeviceMetricsOverride",{"width":900,"height":630,"deviceScaleFactor":1,"mobile":False})
-        user=root/"模拟用户"
-        source=user/"下载"
-        archived=user/"文档"/"来自下载"
-        files={
-            "keepA.txt":b"original keepA",
-            "keepB.txt":b"original keepB",
-            "okC.txt":b"original okC",
-            "editMe.txt":b"original editMe",
-            "legacyOk.txt":b"original legacyOk",
-        }
-        for name,body in files.items():(source/name).write_bytes(body)
-        click("开始设置")
-        for _ in range(4):click("下一步")
-        click("确认样例");click("开始只读试跑")
-        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
-        click("完成设置并启用")
-        expect(button("存量预览")).to_be_visible(timeout=20000)
-        click("存量预览")
-        expect(p.locator(".file-line")).to_have_count(5,timeout=15000)
-        for name in ("keepA.txt","keepB.txt","okC.txt"):
-            p.get_by_role("button",name="选择 "+name,exact=True).click()
-        click("确认归档 3 项");click("确认移动")
-        expect(button("存量预览")).to_be_visible(timeout=20000)
-        assert all((archived/name).read_bytes()==files[name] for name in ("keepA.txt","keepB.txt","okC.txt"))
-        assert all((source/name).read_bytes()==files[name] for name in ("editMe.txt","legacyOk.txt"))
-        (source/"keepA.txt").write_bytes(b"placeholder keepA")
-        (source/"keepB.txt").write_bytes(b"placeholder keepB")
-        click("整理历史")
-        expect(p.locator(".file-line")).to_have_count(3)
-        click("选择全部可撤销记录");click("撤销所选");click("确认撤销")
-        expect(p.locator("dialog")).to_contain_text("已恢复 1 项",timeout=15000)
-        expect(p.locator("dialog")).to_contain_text("2 项需要复核")
-        expect(p.locator("dialog")).to_contain_text("原名被占用")
-        expect(p.locator("dialog .issues li")).to_have_count(2)
-        issues=p.locator("dialog .issues li").all_text_contents()
-        assert any("keepA.txt" in t for t in issues) and any("keepB.txt" in t for t in issues),issues
-        assert all("原名被占用" in t for t in issues),issues
-        capture(p,"64-undo-failed-report")
-        for name,placeholder in (("keepA.txt",b"placeholder keepA"),("keepB.txt",b"placeholder keepB")):
-            assert (source/name).read_bytes()==placeholder
-            assert (archived/name).read_bytes()==files[name]
-        assert (source/"okC.txt").read_bytes()==files["okC.txt"]
-        assert not (archived/"okC.txt").exists()
-        click("知道了")
-        expect(p.locator(".state.moved.undo-failed")).to_have_count(2,timeout=10000)
-        expect(p.locator(".state.moved.undo-failed").first).to_have_text("已归档 · 撤销未完成")
-        expect(p.locator(".undo-failed-reason")).to_have_count(2)
-        assert all("原名被占用" in t for t in p.locator(".undo-failed-reason").all_text_contents())
-        assert "原名被占用" in (p.locator(".state.moved.undo-failed").first.get_attribute("title") or "")
-        click("已归档")
-        expect(p.locator(".file-line")).to_have_count(2)
-        click("全部")
-        expect(p.locator(".file-line")).to_have_count(3)
-        box=p.locator("input[type=search]")
-        box.fill("撤销未完成")
-        expect(p.locator(".file-line")).to_have_count(2)
-        box.fill("")
-        expect(p.locator(".file-line")).to_have_count(3)
-        p=restart()
-        click=lambda name:p.get_by_role("button",name=name,exact=True).first.click()
-        button=lambda name:p.get_by_role("button",name=name,exact=True)
-        expect(button("整理历史")).to_be_visible(timeout=20000)
-        click("整理历史")
-        expect(p.locator(".file-line")).to_have_count(3)
-        expect(p.locator(".state.moved.undo-failed")).to_have_count(2)
-        expect(p.locator(".state.moved.undo-failed").first).to_have_text("已归档 · 撤销未完成")
-        capture(p,"65-undo-failed-history")
-        row=lambda name:p.locator(".file-line").filter(has_text=name).first
-        row("keepA.txt").locator(".file-identity").click()
-        expect(p.locator("dialog")).to_contain_text("撤销未完成")
-        expect(p.locator("dialog")).to_contain_text("原名被占用")
-        expect(p.locator("dialog")).to_contain_text("失败时间")
-        expect(p.locator("dialog")).to_contain_text("处理建议")
-        expect(p.locator("dialog")).to_contain_text("占位文件")
-        expect(button("重试撤销")).to_be_visible()
-        capture(p,"66-undo-failed-detail")
-        click("关闭对话框")
-        placeholders=root/"placeholders";placeholders.mkdir()
-        (source/"keepA.txt").rename(placeholders/"keepA.txt")
-        (source/"keepB.txt").rename(placeholders/"keepB.txt")
-        for name in ("keepA.txt","keepB.txt"):
-            row(name).locator(".file-identity").click()
-            expect(button("重试撤销")).to_be_visible()
-            click("重试撤销")
-            expect(p.locator("dialog")).to_contain_text("撤销 1 项归档？")
-            click("确认撤销")
-            expect(row(name).locator(".state.undone")).to_be_visible(timeout=12000)
-            assert (source/name).read_bytes()==files[name]
-            assert not (archived/name).exists()
-        expect(p.locator(".state.moved.undo-failed")).to_have_count(0)
-        expect(p.locator(".file-line .undone")).to_have_count(3)
-        box=p.locator("input[type=search]")
-        box.fill("撤销未完成")
-        expect(p.locator(".file-line")).to_have_count(0)
-        box.fill("")
-        expect(p.locator(".file-line")).to_have_count(3)
-        click("返回圆环")
-        click("存量预览")
-        expect(p.locator(".file-line")).to_have_count(5,timeout=15000)
-        click("选择全部可归档文件")
-        expect(button("确认归档 2 项")).to_be_enabled()
-        click("确认归档 2 项");click("确认移动")
-        expect(button("存量预览")).to_be_visible(timeout=20000)
-        assert (archived/"editMe.txt").read_bytes()==files["editMe.txt"]
-        assert (archived/"legacyOk.txt").read_bytes()==files["legacyOk.txt"]
-        click("整理历史")
-        expect(p.locator(".file-line")).to_have_count(5)
-        box=p.locator("input[type=search]")
-        box.fill("editMe.txt")
-        expect(p.locator(".file-line")).to_have_count(1)
-        (archived/"editMe.txt").write_bytes(b"edited after archive")
-        row("editMe.txt").locator(".file-identity").click()
-        expect(button("撤销此项")).to_be_visible()
-        expect(button("重试撤销")).to_have_count(0)
-        click("撤销此项");click("确认撤销")
-        expect(p.locator("dialog")).to_contain_text("已恢复 0 项",timeout=15000)
-        expect(p.locator("dialog")).to_contain_text("已被编辑")
-        expect(p.locator("dialog .issues li")).to_have_count(1)
-        capture(p,"67-undo-modified-report")
-        click("知道了")
-        expect(p.locator(".state.moved.undo-failed")).to_have_count(1,timeout=10000)
-        expect(p.locator(".state.moved.undo-failed")).to_have_text("已归档 · 撤销未完成")
-        expect(p.locator(".undo-failed-reason")).to_contain_text("已被编辑")
-        row("editMe.txt").locator(".file-identity").click()
-        expect(p.locator("dialog")).to_contain_text("已被编辑")
-        expect(p.locator("dialog")).to_contain_text("失败时间")
-        expect(p.locator("dialog")).to_contain_text("核对")
-        expect(button("重试撤销")).to_be_visible()
-        click("关闭对话框")
-        box.fill("")
-        expect(p.locator(".file-line")).to_have_count(5)
-        def legacy_db():
-            db=root/"profile"/"sift.sqlite3"
-            cx=sqlite3.connect(db,timeout=10)
-            found=0
-            for rid,data in list(cx.execute("SELECT id,data FROM journal")):
-                obj=json.loads(data)
-                if obj["entry"]["source"].replace("\\","/").endswith("/legacyOk.txt"):
-                    entry=obj["entry"]
-                    assert entry["status"]=="moved",entry
-                    assert "undoError" not in entry and "undoFailedAt" not in entry,entry
-                    obj["entry"].pop("undoError",None);obj["entry"].pop("undoFailedAt",None)
-                    cx.execute("UPDATE journal SET data=? WHERE id=?",(json.dumps(obj,ensure_ascii=False),rid))
-                    cx.commit()
-                    found+=1
-            cx.close()
-            assert found==1,found
-        p=restart(legacy_db)
-        click=lambda name:p.get_by_role("button",name=name,exact=True).first.click()
-        button=lambda name:p.get_by_role("button",name=name,exact=True)
-        expect(button("整理历史")).to_be_visible(timeout=20000)
-        click("整理历史")
-        box=p.locator("input[type=search]")
-        box.fill("editMe.txt")
-        expect(p.locator(".state.moved.undo-failed")).to_have_count(1)
-        row("editMe.txt").locator(".file-identity").click()
-        expect(p.locator("dialog")).to_contain_text("已被编辑")
-        expect(button("重试撤销")).to_be_visible()
-        click("关闭对话框")
-        box.fill("已归档")
-        expect(p.locator(".file-line")).to_have_count(2)
-        box.fill("legacyOk.txt")
-        expect(p.locator(".file-line")).to_have_count(1)
-        expect(p.locator(".file-line .state.moved")).to_have_count(1)
-        expect(p.locator(".state.moved.undo-failed")).to_have_count(0)
-        expect(p.locator(".file-line .state")).to_have_text("已归档")
-        row("legacyOk.txt").locator(".file-identity").click()
-        expect(button("撤销此项")).to_be_visible()
-        expect(button("重试撤销")).to_have_count(0)
-        expect(p.locator("dialog")).not_to_contain_text("撤销未完成")
-        click("撤销此项");click("确认撤销")
-        expect(row("legacyOk.txt").locator(".state.undone")).to_be_visible(timeout=12000)
-        assert (source/"legacyOk.txt").read_bytes()==files["legacyOk.txt"]
-        assert not (archived/"legacyOk.txt").exists()
-        box.fill("editMe.txt")
-        expect(p.locator(".state.moved.undo-failed")).to_have_count(1)
-        expect(p.locator(".undo-failed-reason")).to_contain_text("已被编辑")
-        capture(p,"68-undo-failed-legacy")
-        print("PASS undo_failed",flush=True)
-        return
     if case=="preview":
         import pymupdf, psutil
         user=root/"模拟用户"; source=user/"下载"
@@ -811,6 +1101,190 @@ def exercise(p,root,click,button,case,restart=None):
         state=p.evaluate("() => window.__TAURI_INTERNALS__.invoke('request', {req:{op:'state'}})")
         assert state.get("entries")==[]
         print("PASS selection: only unchanged.txt inherited the selection after rescan; edited/replaced were not selected",flush=True)
+        return
+    if case=="undo_failed":
+        import sqlite3
+        session=p.context.new_cdp_session(p)
+        session.send("Emulation.setDeviceMetricsOverride",{"width":900,"height":630,"deviceScaleFactor":1,"mobile":False})
+        user=root/"模拟用户"
+        source=user/"下载"
+        archived=user/"文档"/"来自下载"
+        files={
+            "keepA.txt":b"original keepA",
+            "keepB.txt":b"original keepB",
+            "okC.txt":b"original okC",
+            "editMe.txt":b"original editMe",
+            "legacyOk.txt":b"original legacyOk",
+        }
+        for name,body in files.items():(source/name).write_bytes(body)
+        click("开始设置")
+        for _ in range(4):click("下一步")
+        click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        click("存量预览")
+        expect(p.locator(".file-line")).to_have_count(5,timeout=15000)
+        for name in ("keepA.txt","keepB.txt","okC.txt"):
+            p.get_by_role("button",name="选择 "+name,exact=True).click()
+        click("确认归档 3 项");click("确认移动")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        assert all((archived/name).read_bytes()==files[name] for name in ("keepA.txt","keepB.txt","okC.txt"))
+        assert all((source/name).read_bytes()==files[name] for name in ("editMe.txt","legacyOk.txt"))
+        (source/"keepA.txt").write_bytes(b"placeholder keepA")
+        (source/"keepB.txt").write_bytes(b"placeholder keepB")
+        click("整理历史")
+        expect(p.locator(".file-line")).to_have_count(3)
+        click("选择全部可撤销记录");click("撤销所选");click("确认撤销")
+        expect(p.locator("dialog")).to_contain_text("已恢复 1 项",timeout=15000)
+        expect(p.locator("dialog")).to_contain_text("2 项需要复核")
+        expect(p.locator("dialog")).to_contain_text("原名被占用")
+        expect(p.locator("dialog .issues li")).to_have_count(2)
+        issues=p.locator("dialog .issues li").all_text_contents()
+        assert any("keepA.txt" in t for t in issues) and any("keepB.txt" in t for t in issues),issues
+        assert all("原名被占用" in t for t in issues),issues
+        capture(p,"64-undo-failed-report")
+        for name,placeholder in (("keepA.txt",b"placeholder keepA"),("keepB.txt",b"placeholder keepB")):
+            assert (source/name).read_bytes()==placeholder
+            assert (archived/name).read_bytes()==files[name]
+        assert (source/"okC.txt").read_bytes()==files["okC.txt"]
+        assert not (archived/"okC.txt").exists()
+        click("知道了")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(2,timeout=10000)
+        expect(p.locator(".state.moved.undo-failed").first).to_have_text("已归档 · 撤销未完成")
+        expect(p.locator(".undo-failed-reason")).to_have_count(2)
+        assert all("原名被占用" in t for t in p.locator(".undo-failed-reason").all_text_contents())
+        assert "原名被占用" in (p.locator(".state.moved.undo-failed").first.get_attribute("title") or "")
+        click("已归档")
+        expect(p.locator(".file-line")).to_have_count(2)
+        click("全部")
+        expect(p.locator(".file-line")).to_have_count(3)
+        box=p.locator("input[type=search]")
+        box.fill("撤销未完成")
+        expect(p.locator(".file-line")).to_have_count(2)
+        box.fill("")
+        expect(p.locator(".file-line")).to_have_count(3)
+        p=restart()
+        click=lambda name:p.get_by_role("button",name=name,exact=True).first.click()
+        button=lambda name:p.get_by_role("button",name=name,exact=True)
+        expect(button("整理历史")).to_be_visible(timeout=20000)
+        click("整理历史")
+        expect(p.locator(".file-line")).to_have_count(3)
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(2)
+        expect(p.locator(".state.moved.undo-failed").first).to_have_text("已归档 · 撤销未完成")
+        capture(p,"65-undo-failed-history")
+        row=lambda name:p.locator(".file-line").filter(has_text=name).first
+        row("keepA.txt").locator(".file-identity").click()
+        expect(p.locator("dialog")).to_contain_text("撤销未完成")
+        expect(p.locator("dialog")).to_contain_text("原名被占用")
+        expect(p.locator("dialog")).to_contain_text("失败时间")
+        expect(p.locator("dialog")).to_contain_text("处理建议")
+        expect(p.locator("dialog")).to_contain_text("占位文件")
+        expect(button("重试撤销")).to_be_visible()
+        capture(p,"66-undo-failed-detail")
+        click("关闭对话框")
+        placeholders=root/"placeholders";placeholders.mkdir()
+        (source/"keepA.txt").rename(placeholders/"keepA.txt")
+        (source/"keepB.txt").rename(placeholders/"keepB.txt")
+        for name in ("keepA.txt","keepB.txt"):
+            row(name).locator(".file-identity").click()
+            expect(button("重试撤销")).to_be_visible()
+            click("重试撤销")
+            expect(p.locator("dialog")).to_contain_text("撤销 1 项归档？")
+            click("确认撤销")
+            expect(row(name).locator(".state.undone")).to_be_visible(timeout=12000)
+            assert (source/name).read_bytes()==files[name]
+            assert not (archived/name).exists()
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(0)
+        expect(p.locator(".file-line .undone")).to_have_count(3)
+        box=p.locator("input[type=search]")
+        box.fill("撤销未完成")
+        expect(p.locator(".file-line")).to_have_count(0)
+        box.fill("")
+        expect(p.locator(".file-line")).to_have_count(3)
+        click("返回圆环")
+        click("存量预览")
+        expect(p.locator(".file-line")).to_have_count(5,timeout=15000)
+        click("选择全部可归档文件")
+        expect(button("确认归档 2 项")).to_be_enabled()
+        click("确认归档 2 项");click("确认移动")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        assert (archived/"editMe.txt").read_bytes()==files["editMe.txt"]
+        assert (archived/"legacyOk.txt").read_bytes()==files["legacyOk.txt"]
+        click("整理历史")
+        expect(p.locator(".file-line")).to_have_count(5)
+        box=p.locator("input[type=search]")
+        box.fill("editMe.txt")
+        expect(p.locator(".file-line")).to_have_count(1)
+        (archived/"editMe.txt").write_bytes(b"edited after archive")
+        row("editMe.txt").locator(".file-identity").click()
+        expect(button("撤销此项")).to_be_visible()
+        expect(button("重试撤销")).to_have_count(0)
+        click("撤销此项");click("确认撤销")
+        expect(p.locator("dialog")).to_contain_text("已恢复 0 项",timeout=15000)
+        expect(p.locator("dialog")).to_contain_text("已被编辑")
+        expect(p.locator("dialog .issues li")).to_have_count(1)
+        capture(p,"67-undo-modified-report")
+        click("知道了")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(1,timeout=10000)
+        expect(p.locator(".state.moved.undo-failed")).to_have_text("已归档 · 撤销未完成")
+        expect(p.locator(".undo-failed-reason")).to_contain_text("已被编辑")
+        row("editMe.txt").locator(".file-identity").click()
+        expect(p.locator("dialog")).to_contain_text("已被编辑")
+        expect(p.locator("dialog")).to_contain_text("失败时间")
+        expect(p.locator("dialog")).to_contain_text("核对")
+        expect(button("重试撤销")).to_be_visible()
+        click("关闭对话框")
+        box.fill("")
+        expect(p.locator(".file-line")).to_have_count(5)
+        def legacy_db():
+            db=root/"profile"/"sift.sqlite3"
+            cx=sqlite3.connect(db,timeout=10)
+            found=0
+            for rid,data in list(cx.execute("SELECT id,data FROM journal")):
+                obj=json.loads(data)
+                if obj["entry"]["source"].replace("\\","/").endswith("/legacyOk.txt"):
+                    entry=obj["entry"]
+                    assert entry["status"]=="moved",entry
+                    assert "undoError" not in entry and "undoFailedAt" not in entry,entry
+                    obj["entry"].pop("undoError",None);obj["entry"].pop("undoFailedAt",None)
+                    cx.execute("UPDATE journal SET data=? WHERE id=?",(json.dumps(obj,ensure_ascii=False),rid))
+                    cx.commit()
+                    found+=1
+            cx.close()
+            assert found==1,found
+        p=restart(legacy_db)
+        click=lambda name:p.get_by_role("button",name=name,exact=True).first.click()
+        button=lambda name:p.get_by_role("button",name=name,exact=True)
+        expect(button("整理历史")).to_be_visible(timeout=20000)
+        click("整理历史")
+        box=p.locator("input[type=search]")
+        box.fill("editMe.txt")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(1)
+        row("editMe.txt").locator(".file-identity").click()
+        expect(p.locator("dialog")).to_contain_text("已被编辑")
+        expect(button("重试撤销")).to_be_visible()
+        click("关闭对话框")
+        box.fill("已归档")
+        expect(p.locator(".file-line")).to_have_count(2)
+        box.fill("legacyOk.txt")
+        expect(p.locator(".file-line")).to_have_count(1)
+        expect(p.locator(".file-line .state.moved")).to_have_count(1)
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(0)
+        expect(p.locator(".file-line .state")).to_have_text("已归档")
+        row("legacyOk.txt").locator(".file-identity").click()
+        expect(button("撤销此项")).to_be_visible()
+        expect(button("重试撤销")).to_have_count(0)
+        expect(p.locator("dialog")).not_to_contain_text("撤销未完成")
+        click("撤销此项");click("确认撤销")
+        expect(row("legacyOk.txt").locator(".state.undone")).to_be_visible(timeout=12000)
+        assert (source/"legacyOk.txt").read_bytes()==files["legacyOk.txt"]
+        assert not (archived/"legacyOk.txt").exists()
+        box.fill("editMe.txt")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(1)
+        expect(p.locator(".undo-failed-reason")).to_contain_text("已被编辑")
+        capture(p,"68-undo-failed-legacy")
+        print("PASS undo_failed",flush=True)
         return
     if case=="media":
         from PIL import Image
@@ -1695,5 +2169,5 @@ def exercise(p,root,click,button,case,restart=None):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","autosort","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live","undo_failed","preview","selection"],default="full")
+    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","autosort","onboarding","guide","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live","undo_failed","preview","selection"],default="full")
     args=parser.parse_args();run(args.case)

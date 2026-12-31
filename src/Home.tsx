@@ -238,6 +238,90 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       await refresh()
       notify('已模拟下载 004.pdf，保留 10 秒后再归档')
     })
+  const guide = s.guide
+  // New files, pauses and global stop reasons own the home status slot.
+  // Conflicts and undo failures remain visible so they lead to review/history.
+  const autoNew =
+    !!auto &&
+    (auto.items.length > 0 ||
+      ['writing', 'waiting', 'checking', 'blocked', 'scope', 'conflict', 'stopped'].includes(
+        auto.focus.kind,
+      ))
+  const guideStopped = s.active && (s.paused || s.notices.length > 0 || !!auto?.halt)
+  const guideConflict = guide.step === 'conflict'
+  const labGuide = s.lab && guide.step === 'lab_download'
+  const showGuide =
+    !guide.dismissed &&
+    guide.step !== 'yield' &&
+    !guideStopped &&
+    (guideConflict || labGuide || !autoNew)
+  const guideOnly = showGuide && (guideConflict || labGuide)
+  const skipGuide = () =>
+    task(
+      '',
+      async () => {
+        await call('guide', { action: 'skip' })
+        await refresh()
+      },
+      () => notify('已跳过新手引导，可在设置中重新打开'),
+    )
+  const guideAct = (id: string) => {
+    if (id === 'open_preview') review()
+    else if (id === 'try_lab') enter()
+    else if (id === 'inject') void trySample()
+    else if (id === 'locate') {
+      if (!guide.entryId) return
+      void task('', async () => {
+        await call('guide', { action: 'locate' })
+        await call('locate', { id: guide.entryId, history: true })
+        await refresh()
+      })
+    } else if (id === 'search_old') {
+      void task('', async () => {
+        await call('guide', { action: 'search_old' })
+        await refresh()
+        go('search', guide.oldName)
+      })
+    } else if (id === 'undo') {
+      if (guide.entryId) undo([guide.entryId])
+    } else if (id === 'review_conflict') {
+      if (s.entries.some((e) => e.undoError)) history()
+      else history('conflict')
+    } else if (id === 'finish_guide') {
+      void task(
+        '',
+        async () => {
+          await call('guide', { action: 'complete' })
+          await refresh()
+        },
+        () => notify('已完成新手引导'),
+      )
+    }
+  }
+  const guideCard = showGuide ? (
+    <div className={'guide-card step-' + guide.step} data-guide-step={guide.step}>
+      <div className="guide-head">
+        <strong>{guide.title}</strong>
+        <div className="guide-actions">
+          {guide.actions.map((a, i) => (
+            <button
+              key={a.id}
+              className={'plain guide-action' + (i === 0 ? ' accent' : '')}
+              onClick={() => guideAct(a.id)}
+            >
+              {a.label}
+            </button>
+          ))}
+          {guide.step !== 'restored' && (
+            <button className="plain guide-skip" onClick={() => void skipGuide()}>
+              跳过引导
+            </button>
+          )}
+        </div>
+      </div>
+      <span className="guide-detail">{guide.detail}</span>
+    </div>
+  ) : null
   const mode =
     auto?.caption ??
     (s.paused
@@ -264,7 +348,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
   const latestName = latest ? basename(latest.source) : ''
   const latestTarget = latest ? basename(latest.destination) : ''
   return (
-    <main className={'home ' + (s.active ? 'live' : 'welcome')}>
+    <main className={'home ' + (s.active ? 'live' : 'welcome') + (showGuide ? ' has-guide' : '')}>
       <div className="home-stage">
         <Orbit
           spokes={spokes}
@@ -344,22 +428,29 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       </div>
       <div
         className={
-          'activity-zone' + (s.active && auto?.focus.actions.length ? ' with-actions' : '')
+          'activity-zone' +
+          (s.active && auto?.focus.actions.length ? ' with-actions' : '') +
+          (showGuide ? ' has-guide' : '') +
+          (guideOnly ? ' guide-only' : '')
         }
       >
         {!s.active ? (
-          <div key={example} className="receipt sample-example">
-            <div className="receipt-name">
-              <KindIcon kind={exampleKind} />
-              <span>{from}</span>
-              <ArrowRight size={17} />
-              <strong>{to}</strong>
+          showGuide ? (
+            guideCard
+          ) : (
+            <div key={example} className="receipt sample-example">
+              <div className="receipt-name">
+                <KindIcon kind={exampleKind} />
+                <span>{from}</span>
+                <ArrowRight size={17} />
+                <strong>{to}</strong>
+              </div>
+              <div className="receipt-path">
+                <small>示例</small>
+                {path}
+              </div>
             </div>
-            <div className="receipt-path">
-              <small>示例</small>
-              {path}
-            </div>
-          </div>
+          )
         ) : indexing ? (
           <button className={'receipt index-status ' + progress.phase} onClick={openIndex}>
             <div className="receipt-name">
@@ -388,6 +479,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
             </div>
           </button>
         ) : auto && focus ? (
+          guideOnly ? null : (
           <div className={'auto-zone ' + focus.kind} key={focus.kind + ':' + (focus.itemId ?? '') + ':' + focus.title}>
             {focus.kind === 'done' && auto.last ? (
               <div className="receipt auto-done">
@@ -448,6 +540,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
               </div>
             )}
           </div>
+          )
         ) : latest ? (
           <button
             className="receipt"
@@ -482,6 +575,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
             </div>
           </button>
         )}
+        {s.active && guideCard}
       </div>
       <footer className="home-foot">
         {!s.active ? (
@@ -552,7 +646,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       )}
       {s.lab && (
         <div className="lab-tools">
-          {s.sampleReady && (
+          {s.sampleReady && !(showGuide && guide.step === 'lab_download') && (
             <button className="plain" onClick={trySample}>
               <ArrowDownToLine size={16} />
               模拟下载 D 卷
