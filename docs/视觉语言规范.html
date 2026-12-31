@@ -219,6 +219,10 @@
   .review-shot:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
   #acceptance .review-zoom { font-size: 12.5px; margin-left: 4px; border-color: #dadde5; }
   .review-window { position: absolute; width: 900px; height: 630px; transform-origin: top left; font-weight: 500; background: white; color: var(--ink); overflow: hidden; }
+  .review-window[data-photo] > :not(.review-photo) { display: none; }
+  .review-photo { position: absolute; inset: 0; width: 900px; height: 630px; }
+  #acceptance .review-step { color: var(--blue); background: var(--pale); margin-top: 14px; }
+  #acceptance [hidden] { display: none; }
   .review-window .brand { position: absolute; top: 18px; left: 31px; font-size: 27px; }
   .review-chrome { position: absolute; right: 26px; top: 20px; display: flex; align-items: center; gap: 20px; }
   .review-window svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
@@ -243,9 +247,7 @@
   .review-receipt .outcome:empty { display: none; }
   .review-receipt p { color: #555b6b; font-size: 14px; margin-top: 5px; }
   .review-receipt em { color: var(--blue); margin-left: 12px; }
-  .review-guide { position: absolute; left: 144px; top: 501px; width: 612px; padding: 8px 16px; border-radius: 12px; background: #f5f8ff; color: #2346be; font-size: 13px; text-align: center; }
   .review-foot { position: absolute; bottom: 22px; left: 31px; right: 31px; display: flex; justify-content: space-between; color: #555b6b; font-size: 13px; }
-  .review-window[data-fault="crowded"] .review-receipt { top: 435px; }
   .review-window[data-fault="clip"] .outcome { max-width: 31px; overflow: hidden; text-overflow: ellipsis; }
   .review-window[data-fault="clip"] .review-receipt strong { max-width: 480px; }
   .review-note { padding: 17px 0 0; border-top: 2px solid var(--ink); }
@@ -303,7 +305,7 @@
 
   <section id="acceptance">
     <h2>在同一个窗口里对照</h2>
-    <p class="lead">切换场景，再切换「参考」和「退回」。圆环下方留给一件事。引导可以让位，文件的真实状态必须看得见。</p>
+    <p class="lead">避免不必要的辅助标签与说明。让布局本身发挥解释作用。切换「参考」和「退回」，对照同一场景。</p>
     <div class="review-bar">
       <div class="review-controls" role="group" aria-label="验收场景">
         <button type="button" data-scene="ready" aria-pressed="true">新手引导</button>
@@ -322,6 +324,7 @@
       <figure>
         <div class="review-shot" id="review-shot">
           <div class="review-window" role="img" aria-label="首次启用后的首页布局示意">
+            <img class="review-photo" width="900" height="630" src="screens/home-setup.png" hidden alt="">
             <div class="brand">Sift<i></i><em>拾序</em></div>
             <div class="review-chrome">
               <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.8"/><path d="m17 17 5 5"/></svg>
@@ -340,10 +343,6 @@
               <strong><span class="object"></span><span class="outcome"></span></strong>
               <p><span></span><em></em></p>
             </div>
-            <div class="review-guide" hidden>
-              <b>没有旧文件，准备好接收新下载　　用样本体验　　跳过引导</b><br>
-              新下载会按自动范围整理。等待 5 分钟，观察到下载完成并复查通过后才会移动。
-            </div>
             <div class="review-foot"><span>原件保护</span><span id="review-link"></span></div>
           </div>
         </div>
@@ -353,6 +352,7 @@
         <div class="review-label"></div>
         <h3></h3>
         <p class="review-why"></p>
+        <button type="button" class="review-step" aria-controls="review-shot" hidden>下一条提示 →</button>
         <p class="review-test"><b>复测方法</b><span></span></p>
       </aside>
     </div>
@@ -443,7 +443,7 @@
       <tr><th>栅格</th><th>取值</th></tr>
       <tr><td>标题栏高 / 左右留边</td><td><code>--header: clamp(57px, 7.7vh, 76px)</code> · <code>--edge: clamp(26px, 3.48vw, 68px)</code></td></tr>
       <tr><td>页面容器宽度</td><td>设置 790px · 首选项 818px · 常规 1120px · 文件与检索 1380px（均为 <code>min(xxvw, 上限)</code>）</td></tr>
-      <tr><td>首页圆环直径</td><td><code>min(82.75vh, 51.8vw)</code>，环心在 44.65% 高度；宽高比 ≤ 1.33 降为 57vw</td></tr>
+      <tr><td>首页圆环直径</td><td>常规取 78vh、51.8vw 和窗口高减 180px 的最小值，环心在 44%。窄窗口与大屏见配套规范第 6 节</td></tr>
       <tr><td>列表行高</td><td><code>clamp(58px, 8vh, 76px)</code>；列：勾选 22 · 名称 · 去向 · 原因 · 时间 · 菜单 28</td></tr>
       <tr><td>最小窗口</td><td>900 × 630；断点 700px 高、980 / 1000 / 1020px 宽各一组压缩规则</td></tr>
     </table>
@@ -478,7 +478,7 @@
       <span><i style="background:#ffcf00"></i>附加刻度（无类型语义）</span>
       <span><i style="background:#333946"></i>附加刻度</span>
     </div>
-    <p class="lead" style="margin-top:14px">呼吸与扫描叠三层正弦（振幅 2.8 / 1.25 / 8.6），粒子闲置 18 枚、扫描 42 枚，触碰某类型时沿该扇区飞出 32 枚、单次 1.55 秒。悬停命中判定在半径 197–384、分段 239 / 285 / 330。</p>
+    <p class="lead" style="margin-top:14px">扫过刻度时，整环颜色和环心操作保持稳定。停留 260 ms 或用键盘聚焦后，只在对应分支旁显示摘要。减少动态效果时保留全部信息。</p>
   </section>
 
   <section id="compo">
@@ -749,16 +749,18 @@
     screen.appendChild(item);
     return item.querySelector('b');
   });
-  const live = ['正在观察', 0, '已归档', '自动范围 ↗', '#09c84c'];
+  const steps = [
+    ['setup', '「开始设置」会做什么？', '在按钮旁交代先预览、确认后启用。用户可以直接点击，也能先试样本。'],
+    ['sample', '不确定时先试样本', '把框移到「用样本体验」。保留同一个文件示例，让人看清原名和去向。'],
+    ['existing', '旧文件留在原位', '空目录只在预览入口旁提示一次。有旧文件就显示实际数量，等待用户确认。'],
+    ['watch', '新下载按生效设置处理', '把提示对准当前运行状态。这里的 10 秒来自测试档案。暂停或收到新任务时，提示让位。'],
+  ];
+  const before = [
+    ['intro', '说明和按钮分开了', '底部同时介绍两种操作。用户得先读完整段，再回到环心找对应按钮。'],
+    ['crowded', '同一件事说了三遍', '回执、教学卡和左下角都在解释自动整理范围。生效值应留在对应的设置项旁。'],
+  ];
+  let step = 0;
   const examples = {
-    ready: {
-      hub: live, foot: '存量预览', count: 0, fault: 'crowded',
-      receipt: ['已准备接收新下载', '', '下载 · 图片、视频、音乐', '用样本体验 ↗'],
-      rejected: ['已准备好接收新文件', '', '尽量自动 · 图片、视频、音乐 · 等待 5 分钟', '查看自动程度和适用范围 ↗'],
-      good: ['把引导放进回执', '空目录只需要交代接收范围和一个体验入口。有新任务时，这个位置留给任务，教学进度保留。'],
-      bad: ['同一件事说了三遍', '新增教学卡把回执顶进刻度。即使字号、圆角和蓝色都符合基线，重叠和重复提示仍须返修。'],
-      test: '从空目录启用，再加入新下载。观察引导让位的过程，量最下方实心刻度与回执的间距，至少留 8 CSS px。'
-    },
     waiting: {
       hub: ['正在观察', 0, '已归档', '查看进度 ↗', '#09c84c'], foot: '等待复查 1', count: 0, fault: 'clip',
       receipt: ['项目验收材料与会议纪要_内部修订版_请复核原件和最终归档去向_2026年12月.pdf', '仍在原位', '约 42 秒后复查', ''],
@@ -795,23 +797,41 @@
   };
   let scene = 'ready', mode = 'pass';
   function render() {
-    const e = examples[scene], bad = mode === 'reject';
-    const [state, number, unit, action, color] = bad && e.wrongHub || e.hub;
-    const [file, outcome, why, link] = bad && e.rejected || e.receipt;
-    const [heading, note] = bad ? e.bad : e.good;
+    const bad = mode === 'reject', guide = scene === 'ready';
+    const photo = find('.review-photo'), next = find('.review-step');
     const label = bad ? '退回' : '参考';
-    screen.dataset.fault = bad ? e.fault || 'logic' : '';
-    screen.setAttribute('aria-label', [label, state, number + ' ' + unit, action, file, outcome, why, link, e.foot].join('，'));
-    find('.review-guide').hidden = !(bad && e.fault === 'crowded');
-    find('.review-hub .led').style.backgroundColor = color;
-    counters[0].textContent = e.count;
-    text('#review-state', state); text('#review-number', number); text('#review-unit', unit);
-    text('#review-action', action); text('#review-link', e.foot);
-    text('.review-receipt .object', file); text('.review-receipt .outcome', outcome);
-    text('.review-receipt p span', why); text('.review-receipt em', link);
-    text('.review-label', label + '  /  ' + (e.fault ? '布局与可读性' : '状态与操作'));
+    screen.toggleAttribute('data-photo', guide);
+    photo.hidden = !guide;
+    next.hidden = !guide;
     find('.review-label').classList.toggle('reject', bad);
-    text('.review-note h3', heading); text('.review-why', note); text('.review-test span', e.test);
+    text('figcaption span', guide ? '900 × 630 · 隔离档案实机截图' : '900 × 630 · 布局示意');
+    if (guide) {
+      const [name, heading, note] = bad ? before[step < 2 ? 0 : 1] : steps[step];
+      photo.src = 'screens/home-' + name + '.png';
+      screen.setAttribute('aria-label', [label, heading, note].join('，'));
+      const position = bad ? (step < 2 ? '首次打开' : '启用后') : (step + 1) + ' / ' + steps.length;
+      text('.review-label', label + '  ·  ' + position);
+      text('.review-note h3', heading);
+      text('.review-why', note);
+      text('.review-test span', step < 2 ? '按 Tab 找到按钮。关闭提示再进入设置和体验区，确认两条路都能走通。' : '从空目录启用，新增一个下载。核对文件出现后提示让位，当前位置仍可见。');
+      next.textContent = bad ? (step < 2 ? '看启用后 →' : '回到首次打开 ↺')
+        : step === steps.length - 1 ? '回到第一步 ↺' : '下一条提示 →';
+    } else {
+      const e = examples[scene];
+      const [state, number, unit, action, color] = bad && e.wrongHub || e.hub;
+      const [file, outcome, why, link] = bad && e.rejected || e.receipt;
+      const [heading, note] = bad ? e.bad : e.good;
+      screen.dataset.fault = bad ? e.fault || 'logic' : '';
+      screen.setAttribute('aria-label', [label, state, number + ' ' + unit, action, file, outcome, why, link, e.foot].join('，'));
+      find('.review-hub .led').style.backgroundColor = color;
+      counters[0].textContent = e.count;
+      text('#review-state', state); text('#review-number', number); text('#review-unit', unit);
+      text('#review-action', action); text('#review-link', e.foot);
+      text('.review-receipt .object', file); text('.review-receipt .outcome', outcome);
+      text('.review-receipt p span', why); text('.review-receipt em', link);
+      text('.review-label', label + '  /  ' + (e.fault ? '布局与可读性' : '状态与操作'));
+      text('.review-note h3', heading); text('.review-why', note); text('.review-test span', e.test);
+    }
     for (const b of panel.querySelectorAll('[data-mode], [data-scene]')) {
       b.setAttribute('aria-pressed', String(b.dataset.scene === scene || b.dataset.mode === mode));
     }
@@ -822,6 +842,10 @@
     screen.style.transform = 'scale(' + (zoom ? 1 : shot.getBoundingClientRect().width / 900) + ')';
     shot.scrollLeft = zoom ? (scene === 'waiting' ? 700 - shot.clientWidth * 0.8 : (900 - shot.clientWidth) / 2) : 0;
     shot.scrollTop = zoom ? 630 - shot.clientHeight : 0;
+    if (zoom && scene === 'ready' && mode === 'pass') {
+      shot.scrollLeft = 900 - shot.clientWidth;
+      shot.scrollTop = [280, 330, 520, 210][step] - shot.clientHeight / 2;
+    }
   }
   panel.addEventListener('click', event => {
     const b = event.target.closest('button');
@@ -832,6 +856,9 @@
       b.textContent = zoom ? '适应窗口' : '原寸查看';
       fit();
       return;
+    }
+    if (b.classList.contains('review-step')) {
+      step = mode === 'reject' ? (step < 2 ? 2 : 0) : (step + 1) % steps.length;
     }
     scene = b.dataset.scene || scene;
     mode = b.dataset.mode || mode;
