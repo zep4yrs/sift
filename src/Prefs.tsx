@@ -19,6 +19,7 @@ import {
 import { call, errText, modeNames, readable, type Config } from './api'
 import {
   ChevronRight,
+  Compass,
   FolderOpen,
   LogOut,
   MonitorCog,
@@ -84,6 +85,28 @@ export function Prefs({
       if (dir) setup(5, { ...c, excluded: [...new Set([...c.excluded, dir])] })
     })
   const open = (path: string) => task('', () => call('open_place', { path }))
+  const reopenGuide = () =>
+    task(
+      '',
+      async () => {
+        await call('guide', { action: 'reopen' })
+        await refresh()
+      },
+      () => {
+        go('home')
+        notify('已重新打开新手引导，不会改动授权与归档历史')
+      },
+    )
+  const guideStatus =
+    s.guide.status === 'completed'
+      ? '已完成'
+      : s.guide.status === 'skipped'
+        ? '已跳过'
+        : s.guide.legacy
+          ? '升级档案默认不弹出'
+          : s.guide.dismissed
+            ? '已关闭'
+            : '未开始'
   return (
     <section className="workspace">
       <div className="page-shell settings-shell">
@@ -395,6 +418,16 @@ export function Prefs({
                   <p>暂停圆环呼吸和界面过渡。也遵循系统减少动画设置。</p>
                 </div>
                 <Switch label="减少动态效果" on={c.reduceMotion} toggle={(v) => set('reduceMotion', v)} />
+              </div>
+              <div className="setting-row guide-pref">
+                <Compass />
+                <span className="info-lines">
+                  <strong>新手引导 · {guideStatus}</strong>
+                  <small>按现有文件和实际归档记录提示下一步；重新打开不改授权和归档历史。</small>
+                </span>
+                <button className="secondary" onClick={reopenGuide}>
+                  重新打开引导
+                </button>
               </div>
               <div className="setting-row">
                 <MonitorCog />
