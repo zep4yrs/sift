@@ -3849,6 +3849,575 @@ fn issue5_legacy_batch_persistence_bounded_restart_and_migration() {
     assert_eq!(app.state().unwrap().auto_sort.unwrap().legacy_files, 1);
 }
 
+fn guide_action_ids(actions: &[crate::engine::GuideAction]) -> Vec<&str> {
+    actions.iter().map(|a| a.id.as_str()).collect()
+}
+fn personal_at(d: &Path) -> Engine {
+    lab::init_dirs(d).unwrap();
+    let mut app = Engine::open(&d.join("personal.db"), None).unwrap();
+    app.places = places(Some(d));
+    app
+}
+fn start_in(app: &mut Engine, d: &Path, modify: impl FnOnce(&mut Config)) {
+    let mut c = Config::defaults(&places(Some(d)));
+    c.grace_secs = 10;
+    modify(&mut c);
+    let trial = app.trial(c.clone(), 0).unwrap();
+    app.activate(c, &trial.token, &[true; 6]).unwrap();
+}
+fn doc_auto_in(app: &mut Engine, d: &Path, modify: impl FnOnce(&mut Config)) {
+    start_in(app, d, |c| {
+        for r in &mut c.routes {
+            if r.kind == Kind::Document {
+                r.auto = true;
+            }
+        }
+        modify(c);
+    });
+}
+
+#[test]
+fn issue3_guide_welcome_skip_archive_undo_and_reopen() {
+    use crate::engine::GuideStatus;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = personal_at(d);
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "welcome");
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(!s.guide.dismissed && !s.guide.skipped && !s.guide.completed && !s.guide.legacy);
+    assert!(s.guide.detail.contains("开始设置"));
+    assert!(s.guide.detail.contains("用样本体验"));
+    assert!(s.guide.detail.contains("个人目录"));
+    assert!(s.guide.detail.contains("独立体验区"));
+    assert!(s.guide.actions.is_empty());
+    assert!(app.guide_action("unknown").is_err());
+    app.guide_action("skip").unwrap();
+    let s = app.state().unwrap();
+    assert!(!s.active);
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    assert!(s.guide.dismissed && s.guide.skipped && !s.guide.completed);
+    assert!(app.active.is_none());
+    drop(app);
+    let mut app = personal_at(d);
+    let s = app.state().unwrap();
+    assert!(!s.active);
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    assert!(s.guide.dismissed && s.guide.skipped);
+    app.guide_action("reopen").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(!s.guide.dismissed && !s.guide.skipped && !s.guide.completed && !s.guide.legacy);
+    assert!(!s.active);
+
+    let old = d.join("下载\\old.txt");
+    fs::write(&old, "old-content").unwrap();
+    doc_auto_in(&mut app, d, |_| {});
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 1);
+    assert_eq!(s.guide.step, "preview_old");
+    assert_eq!(guide_action_ids(&s.guide.actions), vec!["open_preview"]);
+    assert!(s.guide.title.contains("1 份旧文件"));
+    assert!(s.guide.detail.contains("原名、建议名和去向"));
+    assert!(s.guide.detail.contains("保留原位"));
+    assert!(old.exists() && s.entries.is_empty());
+
+    let scan = app.scan(0).unwrap();
+    let item = scan.items.iter().find(|i| i.name == "old.txt").unwrap();
+    let report = app.commit(std::slice::from_ref(&item.id), false).unwrap();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    let s = app.state().unwrap();
+    let entry = s.entries[0].clone();
+    assert_eq!(s.auto_sort.as_ref().unwrap().legacy_files, 0);
+    assert_eq!(s.guide.step, "archived");
+    assert_eq!(s.guide.old_name, "old.txt");
+    assert_eq!(s.guide.new_name, "old.txt");
+    assert_eq!(s.guide.place, "文档 / 来自下载");
+    assert!(s.guide.title.contains("已归档到「文档 / 来自下载」"));
+    assert_eq!(s.guide.entry_id.as_deref(), Some(entry.id.as_str()));
+    assert_eq!(
+        guide_action_ids(&s.guide.actions),
+        vec!["locate", "search_old", "undo"]
+    );
+    assert!(!old.exists() && s.guide.destination.exists());
+
+    app.guide_action("locate").unwrap();
+    app.guide_action("search_old").unwrap();
+    drop(app);
+    let mut app = personal_at(d);
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "archived");
+    assert!(s.guide.located && s.guide.searched);
+
+    app.undo(std::slice::from_ref(&entry.id)).unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "restored");
+    assert_eq!(s.guide.restored_place, "下载");
+    assert!(s.guide.title.contains("已恢复到「下载」"));
+    assert!(s.guide.detail.contains("原名和原位置已恢复：old.txt"));
+    assert_eq!(
+        guide_action_ids(&s.guide.actions),
+        vec!["finish_guide", "locate"]
+    );
+    assert!(old.exists() && !s.guide.destination.exists());
+
+    app.guide_action("complete").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Completed);
+    assert!(s.guide.dismissed && s.guide.completed && !s.guide.skipped);
+    drop(app);
+    let mut app = personal_at(d);
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Completed);
+    assert!(s.guide.dismissed && s.guide.completed && !s.guide.legacy);
+    let before = app.active.as_ref().unwrap().clone();
+    let history = app.state().unwrap().entries;
+    app.guide_action("reopen").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(!s.guide.dismissed && !s.guide.completed);
+    assert_eq!(s.guide.step, "restored");
+    assert_eq!(app.active.as_ref().unwrap().config, before.config);
+    assert_eq!(app.active.as_ref().unwrap().revision, before.revision);
+    assert_eq!(
+        serde_json::to_value(&s.entries).unwrap(),
+        serde_json::to_value(&history).unwrap()
+    );
+    assert!(old.exists() && history[0].status == "undone");
+    app.guide_action("skip").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    assert!(s.guide.dismissed && s.guide.skipped);
+    assert_eq!(app.active.as_ref().unwrap().config, before.config);
+    assert_eq!(
+        serde_json::to_value(&s.entries).unwrap(),
+        serde_json::to_value(&history).unwrap()
+    );
+    assert!(old.exists());
+}
+
+#[test]
+fn issue3_guide_empty_profile_activation_and_restart() {
+    use crate::engine::GuideStatus;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = personal_at(d);
+    doc_auto_in(&mut app, d, |_| {});
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 0);
+    assert_eq!(s.guide.step, "empty_inbox");
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(!s.guide.dismissed && !s.guide.legacy);
+    assert!(s.guide.title.contains("没有旧文件"));
+    assert!(s.guide.detail.contains("新下载"));
+    assert!(s.guide.detail.contains(&auto.scope.summary));
+    assert!(s.guide.detail.contains("自动移动：文档"));
+    assert!(s.guide.detail.contains("等待 10 秒"));
+    assert_eq!(guide_action_ids(&s.guide.actions), vec!["try_lab"]);
+    assert_eq!(s.entries.len(), 0);
+    assert_eq!(fs::read_dir(d.join("下载")).unwrap().count(), 0);
+    drop(app);
+    let app = personal_at(d);
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "empty_inbox");
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(!s.guide.dismissed && !s.guide.legacy);
+
+    let tmp2 = tempdir().unwrap();
+    let d2 = tmp2.path();
+    let mut app = personal_at(d2);
+    app.guide_action("skip").unwrap();
+    doc_auto_in(&mut app, d2, |_| {});
+    let s = app.state().unwrap();
+    assert!(s.active);
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    assert!(s.guide.dismissed && s.guide.skipped);
+    let c = app.active.as_ref().unwrap().config.clone();
+    let mut next = c.clone();
+    next.grace_secs = 60;
+    let trial = app.trial(next.clone(), 0).unwrap();
+    app.activate(next, &trial.token, &[true; 6]).unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    assert!(s.guide.dismissed && s.guide.skipped);
+    assert_eq!(s.config.grace_secs, 60);
+}
+
+#[test]
+fn issue3_guide_yields_to_new_files_and_uses_shared_legacy_baseline() {
+    // A. Empty directory -> direct copy -> waiting download. Neither is an old file.
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = personal_at(d);
+    doc_auto_in(&mut app, d, |_| {});
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "empty_inbox");
+    let direct = d.join("下载\\direct.pdf");
+    fs::write(&direct, b"direct copy").unwrap();
+    let t0 = now();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    app.tick(t0).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 0);
+    assert_eq!(auto.focus.kind, AutoFocusKind::Writing);
+    assert_eq!(s.guide.step, "yield");
+    assert!(s.guide.actions.is_empty());
+    assert!(!s.guide.title.contains("旧文件"));
+    app.tick(t0 + 6_000).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 0);
+    assert_eq!(auto.focus.kind, AutoFocusKind::Blocked);
+    assert!(auto.focus.title.contains("未检测到下载完成"));
+    assert_eq!(s.guide.step, "yield");
+    assert!(!s.guide.title.contains("旧文件"));
+    let copy_item = s
+        .inbox
+        .iter()
+        .find(|i| i.name == "direct.pdf")
+        .unwrap()
+        .clone();
+    app.keep(std::slice::from_ref(&copy_item.id), true).unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "empty_inbox");
+    assert!(s.guide.detail.contains("新下载"));
+
+    // Waiting download in another empty profile: guide yields while waiting,
+    // then shows the archived step after the move succeeds.
+    let tmp_w = tempdir().unwrap();
+    let dw = tmp_w.path();
+    let mut app = personal_at(dw);
+    doc_auto_in(&mut app, dw, |_| {});
+    let temp = dw.join("下载\\complete.pdf.crdownload");
+    let complete = dw.join("下载\\complete.pdf");
+    write_chunks(&temp, &[b"chunk-1", b"chunk-2"]);
+    let tw = now();
+    app.tick(tw).unwrap();
+    fs::rename(&temp, &complete).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let t = now();
+    app.tick(t).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 0);
+    assert_eq!(auto.focus.kind, AutoFocusKind::Waiting);
+    assert!(auto.focus.title.contains("还需等"));
+    assert_eq!(s.guide.step, "yield");
+    assert!(s.guide.actions.is_empty());
+    assert!(!s.guide.title.contains("旧文件"));
+    app.tick(t + 11_000).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 0);
+    assert_eq!(auto.focus.kind, AutoFocusKind::Done);
+    assert_eq!(s.guide.step, "archived");
+    assert!(s.guide.title.contains("已归档到「文档 / 来自下载」"));
+
+    // B. One real old file plus new downloads: legacy count stays 1.
+    let tmp_b = tempdir().unwrap();
+    let db = tmp_b.path();
+    let old = db.join("下载\\old.pdf");
+    let mut app = personal_at(db);
+    fs::write(&old, b"old").unwrap();
+    doc_auto_in(&mut app, db, |_| {});
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 1);
+    assert_eq!(s.guide.step, "preview_old");
+    assert!(s.guide.title.contains("还有 1 份旧文件"));
+    let direct = db.join("下载\\direct.pdf");
+    fs::write(&direct, b"direct").unwrap();
+    let tb = now();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    app.tick(tb).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 1);
+    assert_eq!(s.guide.step, "yield");
+    assert!(!s.guide.title.contains("旧文件"));
+    let ctemp = db.join("下载\\complete.pdf.crdownload");
+    let complete = db.join("下载\\complete.pdf");
+    write_chunks(&ctemp, &[b"new-1", b"new-2"]);
+    let tc = now();
+    app.tick(tc).unwrap();
+    fs::rename(&ctemp, &complete).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    let tc = now();
+    app.tick(tc).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 1);
+    assert_eq!(s.guide.step, "yield");
+    assert!(!s.guide.title.contains("旧文件"));
+    app.tick(tc + 11_000).unwrap();
+    let s = app.state().unwrap();
+    let auto = s.auto_sort.as_ref().unwrap();
+    assert_eq!(auto.legacy_files, 1);
+    assert!(auto.last.is_some());
+    // The direct copy is still waiting for review, so the guide keeps yielding
+    // to the auto status instead of pointing at the legacy preview.
+    assert_eq!(s.guide.step, "yield");
+    assert!(!s.guide.title.contains("旧文件"));
+    assert!(s.guide.title.is_empty());
+}
+
+#[test]
+fn issue3_guide_lab_flow_and_profile_isolation() {
+    use crate::engine::GuideStatus;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = app_at(d);
+    start(&mut app, |_| {});
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "lab_download");
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert_eq!(guide_action_ids(&s.guide.actions), vec!["inject"]);
+    assert!(s.sample_ready && s.entries.is_empty());
+    lab::inject(&mut app).unwrap();
+    let s = app.state().unwrap();
+    assert!(!s.sample_ready);
+    assert_eq!(s.guide.step, "yield");
+    assert!(s.guide.actions.is_empty());
+    assert!(d.join("下载\\004.pdf").is_file());
+    app.pause(true).unwrap();
+    app.pause(false).unwrap();
+    let scan = app.scan(0).unwrap();
+    let item = scan.items.iter().find(|i| i.name == "004.pdf").unwrap();
+    let report = app.commit(std::slice::from_ref(&item.id), false).unwrap();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    let s = app.state().unwrap();
+    let entry = s.entries[0].clone();
+    assert_eq!(s.guide.step, "archived");
+    assert_eq!(s.guide.old_name, "004.pdf");
+    assert_eq!(s.guide.new_name, "004.pdf");
+    assert!(s.guide.title.contains("已归档到「文档 / 来自下载」"));
+    assert_eq!(
+        guide_action_ids(&s.guide.actions),
+        vec!["locate", "search_old", "undo"]
+    );
+    app.undo(std::slice::from_ref(&entry.id)).unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "restored");
+    assert!(s.guide.title.contains("已恢复到「下载」"));
+    assert!(d.join("下载\\004.pdf").is_file());
+    app.guide_action("complete").unwrap();
+    drop(app);
+    let app = app_at(d);
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Completed);
+    assert!(s.guide.dismissed && s.guide.completed && !s.guide.legacy);
+
+    let pdir = tmp.path().join("personal");
+    let mut personal = personal_at(&pdir);
+    let s = personal.state().unwrap();
+    assert_eq!(s.guide.step, "welcome");
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(!s.guide.dismissed && !s.guide.completed);
+    personal.guide_action("skip").unwrap();
+    let s = personal.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    drop(personal);
+    let app = app_at(d);
+    assert_eq!(app.state().unwrap().guide.status, GuideStatus::Completed);
+}
+
+#[test]
+fn issue3_guide_undo_failures_come_from_history_and_survive_guide_actions() {
+    use crate::engine::GuideStatus;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = personal_at(d);
+    let a = d.join("下载\\failA.txt");
+    let b = d.join("下载\\failB.txt");
+    fs::write(&a, "original A").unwrap();
+    fs::write(&b, "original B").unwrap();
+    doc_auto_in(&mut app, d, |_| {});
+    let scan = app.scan(0).unwrap();
+    let ids: Vec<String> = scan.items.iter().map(|i| i.id.clone()).collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(app.commit(&ids, false).unwrap().done, 2);
+    let entries = app.state().unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    fs::write(&a, "placeholder A").unwrap();
+    fs::write(&b, "placeholder B").unwrap();
+    let report = app
+        .undo(&[entries[0].id.clone(), entries[1].id.clone()])
+        .unwrap();
+    assert_eq!(report.done, 0);
+    assert_eq!(report.issues.len(), 2);
+    let s = app.state().unwrap();
+    let failed: Vec<_> = s
+        .entries
+        .iter()
+        .filter(|e| e.status == "moved" && !e.undo_error.is_empty())
+        .collect();
+    assert_eq!(failed.len(), 2);
+    assert!(failed.iter().all(|e| e.undo_error.contains("原名被占用")));
+    assert!(failed.iter().all(|e| e.undo_failed_at.is_some()));
+    assert_eq!(s.guide.step, "conflict");
+    assert!(
+        s.guide.title.contains("2 项撤销未完成"),
+        "{}",
+        s.guide.title
+    );
+    assert!(s.guide.detail.contains("逐条保留失败原因"));
+    assert_eq!(guide_action_ids(&s.guide.actions), vec!["review_conflict"]);
+    assert_eq!(
+        fs::read(d.join("文档\\来自下载\\failA.txt")).unwrap(),
+        b"original A"
+    );
+    assert_eq!(
+        fs::read(d.join("文档\\来自下载\\failB.txt")).unwrap(),
+        b"original B"
+    );
+    // Skipping or completing teaching must never touch the history failures.
+    app.guide_action("skip").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    assert_eq!(
+        s.entries
+            .iter()
+            .filter(|e| !e.undo_error.is_empty())
+            .count(),
+        2
+    );
+    app.guide_action("complete").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Completed);
+    assert_eq!(
+        s.entries
+            .iter()
+            .filter(|e| !e.undo_error.is_empty())
+            .count(),
+        2
+    );
+    drop(app);
+    let mut app = personal_at(d);
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Completed);
+    assert_eq!(
+        s.entries
+            .iter()
+            .filter(|e| !e.undo_error.is_empty())
+            .count(),
+        2
+    );
+    // Reopening derives the conflict step from the still-failed history records.
+    app.guide_action("reopen").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.step, "conflict");
+    assert!(s.guide.title.contains("2 项撤销未完成"));
+    // Fixing both obstructions and retrying clears the history failures.
+    fs::remove_file(&a).unwrap();
+    fs::remove_file(&b).unwrap();
+    let ids: Vec<String> = s.entries.iter().map(|e| e.id.clone()).collect();
+    let report = app.undo(&ids).unwrap();
+    assert_eq!(report.done, 2, "{:?}", report.issues);
+    app.refresh_inbox(0).unwrap();
+    let s = app.state().unwrap();
+    assert!(s.entries.iter().all(|e| e.status == "undone"));
+    assert!(s
+        .entries
+        .iter()
+        .all(|e| e.undo_error.is_empty() && e.undo_failed_at.is_none()));
+    assert_eq!(s.guide.step, "restored");
+    assert!(a.exists() && b.exists());
+}
+
+#[test]
+fn issue3_guide_conflict_and_upgrade_profile() {
+    use crate::engine::GuideStatus;
+    let tmp = tempdir().unwrap();
+    let d = tmp.path();
+    let mut app = personal_at(d);
+    let old = d.join("下载\\old.txt");
+    fs::write(&old, "original").unwrap();
+    doc_auto_in(&mut app, d, |_| {});
+    let scan = app.scan(0).unwrap();
+    let item = scan.items.iter().find(|i| i.name == "old.txt").unwrap();
+    app.commit(std::slice::from_ref(&item.id), false).unwrap();
+    let s = app.state().unwrap();
+    let entry = s.entries[0].clone();
+    fs::write(&old, "occupied-by-another-file").unwrap();
+    let report = app.undo(std::slice::from_ref(&entry.id)).unwrap();
+    assert_eq!(report.done, 0);
+    assert!(!report.issues.is_empty());
+    let s = app.state().unwrap();
+    assert_eq!(s.entries[0].status, "moved");
+    assert!(s.entries[0].undo_error.contains("原名被占用"));
+    assert_eq!(s.guide.step, "conflict");
+    assert!(s.guide.title.contains("1 项撤销未完成"));
+    assert_eq!(guide_action_ids(&s.guide.actions), vec!["review_conflict"]);
+    assert_eq!(s.guide.entry_id.as_deref(), Some(entry.id.as_str()));
+    assert_eq!(fs::read(&old).unwrap(), b"occupied-by-another-file");
+    assert_eq!(fs::read(&s.guide.destination).unwrap(), b"original");
+    fs::remove_file(&old).unwrap();
+    let report = app.undo(std::slice::from_ref(&entry.id)).unwrap();
+    assert_eq!(report.done, 1, "{:?}", report.issues);
+    let s = app.state().unwrap();
+    assert_eq!(s.entries[0].status, "undone");
+    assert!(s.entries[0].undo_error.is_empty());
+    assert_eq!(s.guide.step, "restored");
+    assert!(old.exists() && !s.guide.destination.exists());
+    assert_eq!(fs::read(&old).unwrap(), b"original");
+
+    // Simulate a 1.0 profile: configured history with no guide record at all.
+    drop(app);
+    let db_path = d.join("personal.db");
+    {
+        let cx = rusqlite::Connection::open(&db_path).unwrap();
+        cx.execute("DELETE FROM kv WHERE k IN ('guide','legacy')", [])
+            .unwrap();
+    }
+    let app = personal_at(d);
+    let s = app.state().unwrap();
+    assert!(s.active);
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(s.guide.legacy && s.guide.dismissed);
+    assert!(!s.guide.completed && !s.guide.skipped);
+    assert_eq!(s.entries.len(), 1);
+    assert_eq!(s.config.sources, vec![d.join("下载")]);
+    drop(app);
+    let mut app = personal_at(d);
+    let s = app.state().unwrap();
+    assert!(s.guide.legacy && s.guide.dismissed);
+    let before = app.active.as_ref().unwrap().clone();
+    app.guide_action("reopen").unwrap();
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::NotStarted);
+    assert!(!s.guide.legacy && !s.guide.dismissed);
+    assert_eq!(s.guide.step, "restored");
+    assert_eq!(app.active.as_ref().unwrap().config, before.config);
+    assert_eq!(app.active.as_ref().unwrap().revision, before.revision);
+    assert_eq!(s.entries.len(), 1);
+    assert!(old.exists() && fs::read(&old).unwrap() == b"original");
+    assert!(!s.guide.destination.exists());
+
+    // Older guide KV containing the removed issueEntry/issueNote fields still loads.
+    app.db
+        .set(
+            "guide",
+            &serde_json::json!({
+                "version": 1,
+                "status": "skipped",
+                "legacy": false,
+                "located": false,
+                "searched": false,
+                "issueEntry": "old-entry",
+                "issueNote": "legacy note"
+            }),
+        )
+        .unwrap();
+    drop(app);
+    let app = personal_at(d);
+    let s = app.state().unwrap();
+    assert_eq!(s.guide.status, GuideStatus::Skipped);
+    assert!(s.guide.skipped && s.guide.dismissed);
+}
+
 #[test]
 fn topic_corpus_covers_names_titles_and_negative_controls() {
     let mut failures = vec![];

@@ -240,6 +240,9 @@ enum Op {
         key: String,
         value: bool,
     },
+    Guide {
+        action: String,
+    },
 }
 fn explorer(path: &Path, select: bool) -> Result<()> {
     let windows = std::env::var_os("WINDIR").context("找不到 Windows 目录")?;
@@ -425,14 +428,14 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
             return Ok(snapshot);
         }
         Op::EnterLab => {
-            ensure!(
-                s.engine.active.is_none() && s.engine.lab.is_none(),
-                "仅首次配置前可进入独立体验区"
-            );
+            ensure!(s.engine.lab.is_none(), "已在独立体验区");
             let dir = s.data.join("体验区");
             let engine = lab::create(&dir)?;
             s.engine = engine;
             s.refresh();
+        }
+        Op::Guide { action } => {
+            return Ok(json!(s.engine.guide_action(&action)?));
         }
         Op::LeaveLab => {
             ensure!(s.engine.lab.is_some(), "当前不在体验区");
