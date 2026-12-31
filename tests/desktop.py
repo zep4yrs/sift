@@ -67,6 +67,20 @@ def run(case):
         proc,browser,p=open_test(root,pw.chromium)
         button=lambda name:p.get_by_role("button",name=name,exact=True)
         click=lambda name:button(name).first.click()
+        def restart(before=None):
+            nonlocal proc,browser,p
+            try:
+                p.evaluate("() => { window.__TAURI_INTERNALS__.invoke('request', {req:{op:'exit'}}).catch(()=>{}); }")
+                proc.wait(timeout=4)
+            except Exception:
+                if proc.poll() is None:
+                    proc.terminate();proc.wait(timeout=6)
+            try:browser.close()
+            except Exception:pass
+            time.sleep(1.5)
+            if before:before()
+            proc,browser,p=open_test(root,pw.chromium)
+            return p
         try:
             capture(p,"01-welcome",1200)
             print('screen',p.evaluate("({width:innerWidth,height:innerHeight,px:devicePixelRatio})"),flush=True)
@@ -94,7 +108,7 @@ def run(case):
                 return
             errors=[]
             p.on('pageerror',lambda e:errors.append(e.stack))
-            exercise(p,root,click,button,case)
+            exercise(p,root,click,button,case,restart)
             assert not errors,errors
         except Exception:
             capture(p,"failure")
@@ -126,7 +140,191 @@ def setup_mixed(p,root,click):
     click("完成设置并启用")
     return user,source,trips,packages,other
 
-def exercise(p,root,click,button,case):
+def exercise(p,root,click,button,case,restart=None):
+    if case=="undo_failed":
+        import sqlite3
+        session=p.context.new_cdp_session(p)
+        session.send("Emulation.setDeviceMetricsOverride",{"width":900,"height":630,"deviceScaleFactor":1,"mobile":False})
+        user=root/"模拟用户"
+        source=user/"下载"
+        archived=user/"文档"/"来自下载"
+        files={
+            "keepA.txt":b"original keepA",
+            "keepB.txt":b"original keepB",
+            "okC.txt":b"original okC",
+            "editMe.txt":b"original editMe",
+            "legacyOk.txt":b"original legacyOk",
+        }
+        for name,body in files.items():(source/name).write_bytes(body)
+        click("开始设置")
+        for _ in range(4):click("下一步")
+        click("确认样例");click("开始只读试跑")
+        p.get_by_text("已核对范围，同意按此设置处理新文件").click()
+        click("完成设置并启用")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        click("存量预览")
+        expect(p.locator(".file-line")).to_have_count(5,timeout=15000)
+        for name in ("keepA.txt","keepB.txt","okC.txt"):
+            p.get_by_role("button",name="选择 "+name,exact=True).click()
+        click("确认归档 3 项");click("确认移动")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        assert all((archived/name).read_bytes()==files[name] for name in ("keepA.txt","keepB.txt","okC.txt"))
+        assert all((source/name).read_bytes()==files[name] for name in ("editMe.txt","legacyOk.txt"))
+        (source/"keepA.txt").write_bytes(b"placeholder keepA")
+        (source/"keepB.txt").write_bytes(b"placeholder keepB")
+        click("整理历史")
+        expect(p.locator(".file-line")).to_have_count(3)
+        click("选择全部可撤销记录");click("撤销所选");click("确认撤销")
+        expect(p.locator("dialog")).to_contain_text("已恢复 1 项",timeout=15000)
+        expect(p.locator("dialog")).to_contain_text("2 项需要复核")
+        expect(p.locator("dialog")).to_contain_text("原名被占用")
+        expect(p.locator("dialog .issues li")).to_have_count(2)
+        issues=p.locator("dialog .issues li").all_text_contents()
+        assert any("keepA.txt" in t for t in issues) and any("keepB.txt" in t for t in issues),issues
+        assert all("原名被占用" in t for t in issues),issues
+        capture(p,"64-undo-failed-report")
+        for name,placeholder in (("keepA.txt",b"placeholder keepA"),("keepB.txt",b"placeholder keepB")):
+            assert (source/name).read_bytes()==placeholder
+            assert (archived/name).read_bytes()==files[name]
+        assert (source/"okC.txt").read_bytes()==files["okC.txt"]
+        assert not (archived/"okC.txt").exists()
+        click("知道了")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(2,timeout=10000)
+        expect(p.locator(".state.moved.undo-failed").first).to_have_text("已归档 · 撤销未完成")
+        expect(p.locator(".undo-failed-reason")).to_have_count(2)
+        assert all("原名被占用" in t for t in p.locator(".undo-failed-reason").all_text_contents())
+        assert "原名被占用" in (p.locator(".state.moved.undo-failed").first.get_attribute("title") or "")
+        click("已归档")
+        expect(p.locator(".file-line")).to_have_count(2)
+        click("全部")
+        expect(p.locator(".file-line")).to_have_count(3)
+        box=p.locator("input[type=search]")
+        box.fill("撤销未完成")
+        expect(p.locator(".file-line")).to_have_count(2)
+        box.fill("")
+        expect(p.locator(".file-line")).to_have_count(3)
+        p=restart()
+        click=lambda name:p.get_by_role("button",name=name,exact=True).first.click()
+        button=lambda name:p.get_by_role("button",name=name,exact=True)
+        expect(button("整理历史")).to_be_visible(timeout=20000)
+        click("整理历史")
+        expect(p.locator(".file-line")).to_have_count(3)
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(2)
+        expect(p.locator(".state.moved.undo-failed").first).to_have_text("已归档 · 撤销未完成")
+        capture(p,"65-undo-failed-history")
+        row=lambda name:p.locator(".file-line").filter(has_text=name).first
+        row("keepA.txt").locator(".file-identity").click()
+        expect(p.locator("dialog")).to_contain_text("撤销未完成")
+        expect(p.locator("dialog")).to_contain_text("原名被占用")
+        expect(p.locator("dialog")).to_contain_text("失败时间")
+        expect(p.locator("dialog")).to_contain_text("处理建议")
+        expect(p.locator("dialog")).to_contain_text("占位文件")
+        expect(button("重试撤销")).to_be_visible()
+        capture(p,"66-undo-failed-detail")
+        click("关闭对话框")
+        placeholders=root/"placeholders";placeholders.mkdir()
+        (source/"keepA.txt").rename(placeholders/"keepA.txt")
+        (source/"keepB.txt").rename(placeholders/"keepB.txt")
+        for name in ("keepA.txt","keepB.txt"):
+            row(name).locator(".file-identity").click()
+            expect(button("重试撤销")).to_be_visible()
+            click("重试撤销")
+            expect(p.locator("dialog")).to_contain_text("撤销 1 项归档？")
+            click("确认撤销")
+            expect(row(name).locator(".state.undone")).to_be_visible(timeout=12000)
+            assert (source/name).read_bytes()==files[name]
+            assert not (archived/name).exists()
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(0)
+        expect(p.locator(".file-line .undone")).to_have_count(3)
+        box=p.locator("input[type=search]")
+        box.fill("撤销未完成")
+        expect(p.locator(".file-line")).to_have_count(0)
+        box.fill("")
+        expect(p.locator(".file-line")).to_have_count(3)
+        click("返回圆环")
+        click("存量预览")
+        expect(p.locator(".file-line")).to_have_count(5,timeout=15000)
+        click("选择全部可归档文件")
+        expect(button("确认归档 2 项")).to_be_enabled()
+        click("确认归档 2 项");click("确认移动")
+        expect(button("存量预览")).to_be_visible(timeout=20000)
+        assert (archived/"editMe.txt").read_bytes()==files["editMe.txt"]
+        assert (archived/"legacyOk.txt").read_bytes()==files["legacyOk.txt"]
+        click("整理历史")
+        expect(p.locator(".file-line")).to_have_count(5)
+        box=p.locator("input[type=search]")
+        box.fill("editMe.txt")
+        expect(p.locator(".file-line")).to_have_count(1)
+        (archived/"editMe.txt").write_bytes(b"edited after archive")
+        row("editMe.txt").locator(".file-identity").click()
+        expect(button("撤销此项")).to_be_visible()
+        expect(button("重试撤销")).to_have_count(0)
+        click("撤销此项");click("确认撤销")
+        expect(p.locator("dialog")).to_contain_text("已恢复 0 项",timeout=15000)
+        expect(p.locator("dialog")).to_contain_text("已被编辑")
+        expect(p.locator("dialog .issues li")).to_have_count(1)
+        capture(p,"67-undo-modified-report")
+        click("知道了")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(1,timeout=10000)
+        expect(p.locator(".state.moved.undo-failed")).to_have_text("已归档 · 撤销未完成")
+        expect(p.locator(".undo-failed-reason")).to_contain_text("已被编辑")
+        row("editMe.txt").locator(".file-identity").click()
+        expect(p.locator("dialog")).to_contain_text("已被编辑")
+        expect(p.locator("dialog")).to_contain_text("失败时间")
+        expect(p.locator("dialog")).to_contain_text("核对")
+        expect(button("重试撤销")).to_be_visible()
+        click("关闭对话框")
+        box.fill("")
+        expect(p.locator(".file-line")).to_have_count(5)
+        def legacy_db():
+            db=root/"profile"/"sift.sqlite3"
+            cx=sqlite3.connect(db,timeout=10)
+            found=0
+            for rid,data in list(cx.execute("SELECT id,data FROM journal")):
+                obj=json.loads(data)
+                if obj["entry"]["source"].replace("\\","/").endswith("/legacyOk.txt"):
+                    entry=obj["entry"]
+                    assert entry["status"]=="moved",entry
+                    assert "undoError" not in entry and "undoFailedAt" not in entry,entry
+                    obj["entry"].pop("undoError",None);obj["entry"].pop("undoFailedAt",None)
+                    cx.execute("UPDATE journal SET data=? WHERE id=?",(json.dumps(obj,ensure_ascii=False),rid))
+                    cx.commit()
+                    found+=1
+            cx.close()
+            assert found==1,found
+        p=restart(legacy_db)
+        click=lambda name:p.get_by_role("button",name=name,exact=True).first.click()
+        button=lambda name:p.get_by_role("button",name=name,exact=True)
+        expect(button("整理历史")).to_be_visible(timeout=20000)
+        click("整理历史")
+        box=p.locator("input[type=search]")
+        box.fill("editMe.txt")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(1)
+        row("editMe.txt").locator(".file-identity").click()
+        expect(p.locator("dialog")).to_contain_text("已被编辑")
+        expect(button("重试撤销")).to_be_visible()
+        click("关闭对话框")
+        box.fill("已归档")
+        expect(p.locator(".file-line")).to_have_count(2)
+        box.fill("legacyOk.txt")
+        expect(p.locator(".file-line")).to_have_count(1)
+        expect(p.locator(".file-line .state.moved")).to_have_count(1)
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(0)
+        expect(p.locator(".file-line .state")).to_have_text("已归档")
+        row("legacyOk.txt").locator(".file-identity").click()
+        expect(button("撤销此项")).to_be_visible()
+        expect(button("重试撤销")).to_have_count(0)
+        expect(p.locator("dialog")).not_to_contain_text("撤销未完成")
+        click("撤销此项");click("确认撤销")
+        expect(row("legacyOk.txt").locator(".state.undone")).to_be_visible(timeout=12000)
+        assert (source/"legacyOk.txt").read_bytes()==files["legacyOk.txt"]
+        assert not (archived/"legacyOk.txt").exists()
+        box.fill("editMe.txt")
+        expect(p.locator(".state.moved.undo-failed")).to_have_count(1)
+        expect(p.locator(".undo-failed-reason")).to_contain_text("已被编辑")
+        capture(p,"68-undo-failed-legacy")
+        print("PASS undo_failed",flush=True)
+        return
     if case=="media":
         from PIL import Image
         user=root/"模拟用户";source=user/"下载"
@@ -1010,5 +1208,5 @@ def exercise(p,root,click,button,case):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","autosort","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live"],default="full")
+    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","autosort","onboarding","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live","undo_failed"],default="full")
     args=parser.parse_args();run(args.case)
