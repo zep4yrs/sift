@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import mimetypes
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -64,6 +65,8 @@ def session(browser, view, directory, problems):
 
 CHECKS = "(" + Path(__file__).with_name("ui_checks.js").read_text(encoding="utf8") + ")"
 HOME = ("welcome", "ready", "paused", "waiting", "reduced", "suggest", "interrupted")
+RING_CLOCK = datetime(2026, 1, 12, tzinfo=timezone.utc)
+RING_SCENES = ("ring", "ring-system", "ring-setting")
 # Every name must produce a measurement and a screenshot. A missing scene cannot pass.
 FLOWS = {
     "setup": ("sample-tip", "setup"),
@@ -73,6 +76,7 @@ FLOWS = {
     "interruption": ("interrupted-history",),
     "history": ("undo-failures", "retry-detail", "retry-confirm"),
     "locations": ("history-names", "restored-detail", "recheck-paths", "rechecked"),
+    **{name: (name,) for name in RING_SCENES},
     "preview": ("existing", "plan", "content", "confirm"),
 }
 START = {
@@ -168,8 +172,80 @@ def inspect_home(page, state):
     return geometry
 
 
+def inspect_hover(page, code, take):
+    # Advance the app's clock explicitly. A slow runner must not turn a fly-by
+    # into a deliberate hover, or let a fixed timeout hide an early highlight.
+    if code != "ring-setting":
+        button(page, "文件类型").click()
+    else:
+        expect(button(page, "资料分组")).to_have_class("chosen")
+    page.clock.pause_at(RING_CLOCK + timedelta(seconds=30))
+    page.clock.run_for(32)
+    quiet = code != "ring"
+    require(page.locator(".application.reduce").count() == int(code == "ring-setting"), "应用动效开关未生效")
+    page.evaluate(
+        """quiet => {
+        if (quiet) siftProbe.initialCanvas = document.querySelector('.ring-canvas').toDataURL()
+        siftProbe.sample = () => {
+          const hub = document.querySelector('.hub')
+          const r = hub.getBoundingClientRect()
+          const button = hub.querySelector('button.total')
+          const b = button.getBoundingClientRect()
+          return {
+            hub: [hub.innerText, r.x, r.y, r.width, r.height],
+            clickable: button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+            still: !quiet || document.querySelector('.ring-canvas').toDataURL() === siftProbe.initialCanvas,
+            colors: [...document.querySelectorAll('.spoke')].map(el => getComputedStyle(el).color),
+            preview: document.querySelectorAll('.orbit-preview').length
+          }
+        }
+    }""",
+        quiet,
+    )
+    baseline = page.evaluate("siftProbe.sample()")
+    require(baseline["clickable"] and not baseline["preview"], "圆环初始状态异常")
+    # Sweep the painted bands in both directions and cross the central action.
+    frame = page.locator(".orbit").bounding_box()
+    for x, y in ((0.5, 0.22), (0.81, 0.5), (0.5, 0.78), (0.19, 0.5), (0.5, 0.5), (0.81, 0.5)):
+        page.mouse.move(frame["x"] + frame["width"] * x, frame["y"] + frame["height"] * y)
+        page.clock.run_for(40)
+        require(page.evaluate("siftProbe.sample()") == baseline, "扫过环心或扇区时改变了摘要、入口或静态刻度")
+    points = page.locator(".spoke").evaluate_all("""els => els.map(el => {
+      const r=el.getBoundingClientRect()
+      return [r.x+r.width/2, r.y+r.height/2]
+    })""")
+    require(len(points) == 6, "缺少类别分支")
+    for index in (0, 3, 1, 4, 2, 5, 0):
+        page.mouse.move(*points[index])
+        page.clock.run_for(60)
+        sample = page.evaluate("siftProbe.sample()")
+        require(sample["colors"] == baseline["colors"], "快速划过时类别文字提前变色")
+        require(sample == baseline, "快速划过时摘要、环心或静态刻度发生变化")
+    page.clock.run_for(185)
+    require(page.evaluate("siftProbe.sample()") == baseline, "停留未满 260 毫秒就改变界面")
+    page.clock.run_for(75)
+    tip = page.locator(".spoke.pos-0 .orbit-preview")
+    expect(tip).to_contain_text("会议纪要.txt")
+    sample = page.evaluate("siftProbe.sample()")
+    require(sample["hub"] == baseline["hub"] and sample["clickable"], "摘要改变了环心入口")
+    require(sample["still"] and sample["preview"] == 1, "悬停重绘了静态刻度或同时展开多条摘要")
+    take(code, keep_pointer=True)
+    page.mouse.move(3, 3)
+    page.clock.run_for(32)
+    expect(tip).to_have_count(0)
+    page.keyboard.press("Tab")
+    page.locator(".spoke.pos-0").focus()
+    page.clock.run_for(32)
+    require(tip.count() == 1, "键盘聚焦时仍需等待悬停计时器")
+    page.keyboard.press("Tab")
+    page.clock.run_for(32)
+    expect(tip).to_have_count(0)
+
+
 def flow(page, code, take):
-    if code in ("setup", "sample"):
+    if code in RING_SCENES:
+        inspect_hover(page, code, take)
+    elif code in ("setup", "sample"):
         button(page, "下一条提示").click()
         inspect_tip(page, "sample")
         if code == "sample":
@@ -350,8 +426,9 @@ def run(directory=DIST, output=OUT):
                     expected = list(FLOWS.get(code, (code,)))
                     visited = []
 
-                    def take(label):
-                        page.mouse.move(3, 3)
+                    def take(label, *, keep_pointer=False):
+                        if not keep_pointer:
+                            page.mouse.move(3, 3)
                         page.wait_for_timeout(350)
                         home = page.locator("main.home").count() > 0
                         extra = page.evaluate(CHECKS, {"surface": "home" if home else "work"})
@@ -380,7 +457,9 @@ def run(directory=DIST, output=OUT):
                             problems.extend(measured["issues"])
 
                     try:
-                        if code == "reduced":
+                        if code in RING_SCENES:
+                            page.clock.install(time=RING_CLOCK)
+                        if code in ("reduced", "ring-system"):
                             page.emulate_media(reduced_motion="reduce")
                         open_scene(page, START.get(code, code))
                         if code in HOME:
@@ -414,7 +493,7 @@ def run(directory=DIST, output=OUT):
         finally:
             browser.close()
     total = (len(HOME) + sum(map(len, FLOWS.values()))) * len(VIEWPORTS)
-    if total < 81 or len(results) != total or len({row["name"] for row in results}) != total:
+    if total < 90 or len(results) != total or len({row["name"] for row in results}) != total:
         failures.append(f"实际记录 {len(results)}，预期 {total} 个不同场景")
     report = {"frames": results, "errors": failures, "diagnostics": diagnostics}
     scenes = (*HOME, *(label for flow in FLOWS.values() for label in flow))

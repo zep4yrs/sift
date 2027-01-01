@@ -15,7 +15,8 @@
   const paused = scene === 'paused' || scene === 'interrupted'
   const canMove = scene !== 'suggest'
   const legacy = scene === 'files'
-  const history = ['history', 'interrupted', 'locations'].includes(scene)
+  const ring = ['ring', 'ring-system', 'ring-setting'].includes(scene)
+  const history = ring || ['history', 'interrupted', 'locations'].includes(scene)
   const config = {
     sources: [source],
     routes: kinds.map((kind, i) => ({
@@ -37,7 +38,7 @@
     smartNames: false,
     graceSecs: 300,
     tray: false,
-    reduceMotion: false,
+    reduceMotion: scene === 'ring-setting',
   }
   const item = {
     existing: legacy,
@@ -92,6 +93,21 @@
           : {}),
       }))
     : []
+  if (ring) {
+    const names = ['会议纪要.txt', '日落.jpg', '样片.mp4', '工具.zip', '录音.wav', '素材.dat']
+    const sample = entries[0]
+    entries.length = 0
+    kinds.forEach((kind, i) => {
+      entries.push({
+        ...sample,
+        id: 'ring-' + kind,
+        time: sample.time - i * 1000,
+        kind,
+        source: source + '\\' + names[i],
+        destination: config.routes[i].root + '\\来自下载\\' + names[i],
+      })
+    })
+  }
   if (scene === 'locations') {
     entries[0].automatic = true
     entries[2].destination = target + '\\来自下载\\归档后新名.txt'

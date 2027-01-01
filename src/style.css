@@ -363,7 +363,12 @@ button .grow,
   stroke-width: 1.78;
   transition: transform 0.35s var(--ease);
 }
-.spoke:hover {
+.spoke,
+.spoke b {
+  transition: color 0.16s ease;
+}
+/* Pointer and keyboard highlighting share the same decision as the preview. */
+.spoke.highlighted {
   color: var(--ink);
 }
 .spoke b {
