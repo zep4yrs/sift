@@ -1,7 +1,7 @@
 import { HomeCoach } from './HomeCoach'
 import { HomeReceipt } from './HomeReceipt'
 import { homeActivity } from './homeStatus'
-import { collections, reviewSummary } from './library'
+import { collections, needsRecheck, reviewSummary } from './library'
 import { Steps } from './Batch'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -519,7 +519,7 @@ export function Home({ s, go, task, refresh, history, review, undo, setup, enter
       {notice && (
         <button
           className="notice-bar"
-          onClick={() => (s.entries.some((e) => e.status === 'conflict') ? history('conflict') : go('prefs'))}
+          onClick={() => (s.entries.some(needsRecheck) ? history('conflict') : go('prefs'))}
         >
           {notice}
           <ArrowUpRight size={15} />

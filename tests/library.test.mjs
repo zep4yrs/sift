@@ -3,6 +3,8 @@ import { homeActivity, waitLabel } from '../src/homeStatus.ts'
 import assert from 'node:assert/strict'
 import {
   compileQuery,
+  historyView,
+  needsRecheck,
   collections,
   collectionKey,
   editionKey,
@@ -174,6 +176,40 @@ test('undo failure stays archived and is searchable without breaking status filt
   assert.deepEqual(find('撤销未完成'), ['失败.txt'])
   assert.deepEqual(find('已撤销'), ['已退回.txt'])
   assert.deepEqual(find('今天归档的撤销未完成'), ['失败.txt'])
+})
+test('review search includes every interruption and incomplete undo, without completed items', () => {
+  const records = [
+    ...['conflict', 'prepared', 'restoring', 'undone', 'moved'].map((status) =>
+      sample(status + '.txt', { status }),
+    ),
+    sample('failed.txt', { undoError: '原名被占用' }),
+  ]
+  const find = (query) => records.filter(compileQuery(query, when).matches).map((e) => e.id)
+  assert.deepEqual(find('需复核'), ['conflict.txt', 'prepared.txt', 'restoring.txt', 'failed.txt'])
+  assert.deepEqual(find('撤销未完成'), ['failed.txt'])
+  assert.deepEqual(find('已归档'), ['moved.txt', 'failed.txt'])
+})
+test('history keeps renamed files and actions on the correct side of a move', () => {
+  const entry = sample('004.pdf', { destination: 'D:\\文档\\期末试卷.pdf', automatic: true })
+  const moved = historyView(entry)
+  assert.equal(moved.name, '期末试卷.pdf')
+  assert.equal(moved.secondary, '原名 004.pdf')
+  assert.equal(moved.location, entry.destination)
+  assert.equal(moved.label, '自动归档')
+  const undone = historyView({ ...entry, status: 'undone', reverted: 12345, undoError: 'old error' })
+  assert.equal(undone.name, '004.pdf')
+  assert.equal(undone.secondary, '归档名 期末试卷.pdf')
+  assert.equal(undone.location, entry.source)
+  assert.equal(undone.label, '已撤销')
+  assert.equal(undone.time, 12345)
+  const failure = historyView({ ...entry, undoError: '原名被占用', undoFailedAt: 67890 })
+  assert.equal(failure.time, 67890)
+  assert.match(failure.description, /原名被占用/)
+  for (const status of ['conflict', 'restoring', 'prepared', 'unknown']) {
+    const pending = { ...entry, status }
+    assert.equal(historyView(pending).location, null)
+    assert.equal(needsRecheck(pending), status !== 'unknown')
+  }
 })
 test('quoted literals and unseparated file names keep their full text', () => {
   assert.deepEqual(hits('“004.pdf”'), ['004.pdf'])

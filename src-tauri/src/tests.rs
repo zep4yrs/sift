@@ -2729,6 +2729,18 @@ fn recheck_interruption_only_updates_the_log_when_one_original_is_located() {
         let mut rec = app.db.records(false).unwrap().remove(0);
         let id = rec.entry.id.clone();
         assert!(app.recheck(&id).is_err());
+        assert_eq!(app.locate(&id, true).unwrap(), dest);
+        for pending in ["restoring", "prepared", "conflict"] {
+            rec.entry.status = pending.into();
+            app.db.save(&rec).unwrap();
+            assert!(
+                app.locate(&id, true).is_err(),
+                "must not assume a destination while {pending}"
+            );
+            let state = app.state().unwrap();
+            assert_eq!(state.guide.step, "conflict", "{pending}");
+            assert_eq!(state.guide.title, "有 1 项需要复核");
+        }
         rec.entry.status = "prepared".into();
         app.db.save(&rec).unwrap();
         drop(app);
@@ -2736,6 +2748,7 @@ fn recheck_interruption_only_updates_the_log_when_one_original_is_located() {
         let mut app = app_at(d);
         assert!(app.paused);
         assert_eq!(app.recheck(&id).unwrap().status, "conflict");
+        assert!(app.locate(&id, true).is_err());
         let unresolved = app.state().unwrap().auto_sort.unwrap();
         assert_eq!(unresolved.halt.unwrap().kind, AutoHaltKind::Interrupted);
         assert!(unresolved
@@ -2755,6 +2768,8 @@ fn recheck_interruption_only_updates_the_log_when_one_original_is_located() {
         );
         assert_eq!(dest.exists(), !restore);
         assert_eq!(src.exists(), restore);
+        let located = app.locate(&id, true).unwrap();
+        assert_eq!(&located, if restore { &src } else { &dest });
         assert!(app.paused);
         let resolved = app.state().unwrap().auto_sort.unwrap();
         assert_eq!(resolved.halt.unwrap().kind, AutoHaltKind::Paused);

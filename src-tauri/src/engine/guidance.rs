@@ -138,14 +138,11 @@ impl Engine {
         }
         let failures: Vec<&Entry> = entries
             .iter()
-            .filter(|e| e.status == "conflict" || (e.status == "moved" && !e.undo_error.is_empty()))
+            .filter(|e| e.needs_recheck() || (e.status == "moved" && !e.undo_error.is_empty()))
             .collect();
         if !failures.is_empty() {
-            let undo_count = failures
-                .iter()
-                .filter(|e| e.status == "moved" && !e.undo_error.is_empty())
-                .count();
-            let conflict_count = failures.iter().filter(|e| e.status == "conflict").count();
+            let conflict_count = failures.iter().filter(|e| e.needs_recheck()).count();
+            let undo_count = failures.len() - conflict_count;
             out.step = "conflict".into();
             out.title = match (undo_count, conflict_count) {
                 (u, 0) => format!("有 {u} 项撤销未完成"),

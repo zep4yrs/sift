@@ -15,7 +15,7 @@
   const paused = scene === 'paused' || scene === 'interrupted'
   const canMove = scene !== 'suggest'
   const legacy = scene === 'files'
-  const history = scene === 'history' || scene === 'interrupted'
+  const history = ['history', 'interrupted', 'locations'].includes(scene)
   const config = {
     sources: [source],
     routes: kinds.map((kind, i) => ({
@@ -92,6 +92,20 @@
           : {}),
       }))
     : []
+  if (scene === 'locations') {
+    entries[0].automatic = true
+    entries[2].destination = target + '\\来自下载\\归档后新名.txt'
+    for (const [index, status] of ['conflict', 'restoring', 'prepared'].entries()) {
+      const filename = '核对' + (index + 1) + '.txt'
+      entries.push({
+        ...entries[1],
+        id: status,
+        status,
+        source: source + '\\' + filename,
+        destination: target + '\\来自下载\\' + filename,
+      })
+    }
+  }
   const halt = paused
     ? {
         kind: scene === 'interrupted' ? 'interrupted' : 'paused',
@@ -219,6 +233,14 @@
             return []
           case 'refresh_inbox':
             return
+          case 'recheck': {
+            const entry = entries.find((e) => e.id === req.id)
+            if (scene !== 'locations' || !entry || entry.status !== 'restoring') break
+            entry.status = 'undone'
+            entry.reverted = 1700000200000
+            state.revision++
+            return structuredClone(entry)
+          }
           case 'scan':
             return {
               remaining: 0,

@@ -347,10 +347,7 @@ impl Store {
     pub fn recheck(&self, id: &str) -> Result<Entry> {
         let record = self.record(id)?;
         ensure!(
-            matches!(
-                record.entry.status.as_str(),
-                "conflict" | "prepared" | "restoring"
-            ),
+            record.entry.needs_recheck(),
             "只有中断后需复核的记录可以重新核对"
         );
         self.reconcile(record)

@@ -9,6 +9,52 @@ const ext = (p: string) =>
 const fold = (v: string) => v.normalize('NFKC').toLowerCase()
 const normalize = (s: string) => fold(s).replace(/[\s­_·•—\-()[\]【】（）]+/g, '')
 
+export const needsRecheck = (r: Entry) =>
+  r.status === 'conflict' || r.status === 'prepared' || r.status === 'restoring'
+
+export const undoFailed = (r: Entry) => r.status === 'moved' && !!r.undoError
+export const needsReview = (r: Entry) => needsRecheck(r) || undoFailed(r)
+
+// A journal entry records a move, not a live directory scan. Only a confirmed
+// move or undo provides a candidate path for the kernel's identity check.
+export function historyView(r: Entry) {
+  const original = leaf(r.source)
+  const archived = leaf(r.destination)
+  const renamed = original !== archived
+  if (r.status === 'moved') {
+    const failed = undoFailed(r)
+    return {
+      name: archived,
+      secondary: failed ? r.undoError : renamed ? '原名 ' + original : r.group,
+      location: r.destination,
+      time: failed ? (r.undoFailedAt ?? r.time) : r.time,
+      label: failed ? '已归档 · 撤销未完成' : r.automatic ? '自动归档' : '已归档',
+      description: failed
+        ? '撤销未完成：' + r.undoError
+        : r.automatic
+          ? '拾序已自动移到归档位置。可以撤销，放回原处。'
+          : '已移到归档位置。可以撤销，放回原处。',
+    }
+  }
+  if (r.status === 'undone')
+    return {
+      name: original,
+      secondary: renamed ? '归档名 ' + archived : r.group,
+      location: r.source,
+      time: r.reverted ?? r.time,
+      label: '已撤销',
+      description: '已按原名放回原位置，无需再次撤销。',
+    }
+  return {
+    name: original,
+    secondary: renamed ? '归档名 ' + archived : r.group,
+    location: null,
+    time: r.time,
+    label: '需复核',
+    description: '原件位置尚未确认。请保留两处文件，核对后再操作。',
+  }
+}
+
 export const collectionKey = (r: Entry) => {
   const name = r.project || r.group
   return name
@@ -347,9 +393,9 @@ export function compileQuery(raw: string, now = new Date()) {
     if (
       status &&
       (status === '需复核'
-        ? r.status !== 'conflict'
+        ? !needsReview(r)
         : status === '撤销未完成'
-          ? r.status !== 'moved' || !r.undoError
+          ? !undoFailed(r)
           : reversed
             ? r.status !== 'undone'
             : r.status !== 'moved')

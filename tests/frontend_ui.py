@@ -72,6 +72,7 @@ FLOWS = {
     "pending": ("waiting-list",),
     "interruption": ("interrupted-history",),
     "history": ("undo-failures", "retry-detail", "retry-confirm"),
+    "locations": ("history-names", "restored-detail", "recheck-paths", "rechecked"),
     "preview": ("existing", "plan", "content", "confirm"),
 }
 START = {
@@ -81,6 +82,7 @@ START = {
     "pending": "waiting",
     "interruption": "interrupted",
     "history": "history",
+    "locations": "locations",
     "preview": "files",
 }
 
@@ -221,6 +223,50 @@ def flow(page, code, take):
         take("retry-confirm")
         button(page, "取消").click()
         expect(dialog).to_have_count(0)
+    elif code == "locations":
+        button(page, "整理历史").click()
+        rows = page.locator(".file-line")
+        expect(rows).to_have_count(6)
+        expect(page.locator(".list-head")).to_contain_text("记录位置")
+        expect(rows.first.locator(".state")).to_have_text("自动归档")
+        restored = rows.filter(has_text="记录3.txt")
+        expect(restored.locator("strong")).to_have_text("记录3.txt")
+        expect(restored.locator("small").first).to_have_text("归档名 归档后新名.txt")
+        expect(restored.locator(".line-path")).to_have_text("下载")
+        expect(restored.locator(".state")).to_have_attribute("title", "已按原名放回原位置，无需再次撤销。")
+        take("history-names")
+        restored.locator(".state").focus()
+        page.keyboard.press("Enter")
+        dialog = page.locator("dialog[open]")
+        expect(dialog.locator(".detail-title strong")).to_have_text("记录3.txt")
+        expect(dialog).to_contain_text("已按原名放回原位置")
+        expect(button(page, "撤销此项")).to_have_count(0)
+        expect(button(page, "在资源管理器中定位")).to_be_enabled()
+        take("restored-detail")
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        button(page, "需复核 3").click()
+        expect(rows).to_have_count(3)
+        expect(button(page, "核对两处位置")).to_have_count(3)
+        expect(button(page, "撤销所选")).to_be_disabled()
+        rows.filter(has_text="核对2.txt").locator(".line-path").click()
+        expect(dialog).to_contain_text("原件位置尚未确认")
+        expect(dialog).to_contain_text(r"下载\核对2.txt")
+        expect(dialog).to_contain_text(r"文档\来自下载\核对2.txt")
+        expect(button(page, "在资源管理器中定位")).to_have_count(0)
+        require(not calls(page, "locate") and not calls(page, "recheck"), "打开待复核详情就尝试定位或复核")
+        take("recheck-paths")
+        button(page, "重新核对两端").click()
+        expect(dialog).to_contain_text("已按原名放回原位置")
+        expect(button(page, "重新核对两端")).to_have_count(0)
+        expect(button(page, "在资源管理器中定位")).to_be_visible()
+        expect(rows).to_have_count(2)
+        require([c["id"] for c in calls(page, "recheck")] == ["restoring"], "复核了错误的记录")
+        page.locator(".toast").wait_for(state="hidden", timeout=7000)
+        take("rechecked")
+        page.keyboard.press("Escape")
+        expect(dialog).to_have_count(0)
+        expect(button(page, "需复核 2")).to_be_visible()
     elif code == "preview":
         inspect_tip(page, "existing")
         button(page, "预览已有文件").click()
@@ -337,7 +383,7 @@ def run(directory=DIST, output=OUT):
         finally:
             browser.close()
     total = (len(HOME) + sum(map(len, FLOWS.values()))) * len(VIEWPORTS)
-    if total < 63 or len(results) != total or len({row["name"] for row in results}) != total:
+    if total < 75 or len(results) != total or len({row["name"] for row in results}) != total:
         failures.append(f"实际记录 {len(results)}，预期 {total} 个不同场景")
     report = {"frames": results, "errors": failures}
     (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")

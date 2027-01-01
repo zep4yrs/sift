@@ -536,6 +536,10 @@ pub struct Entry {
     pub undo_failed_at: Option<i64>,
 }
 impl Entry {
+    pub fn needs_recheck(&self) -> bool {
+        matches!(self.status.as_str(), "conflict" | "prepared" | "restoring")
+    }
+
     pub fn clear_undo_failure(&mut self) {
         self.undo_error.clear();
         self.undo_cause = None;

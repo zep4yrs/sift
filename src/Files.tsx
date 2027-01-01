@@ -2,7 +2,15 @@ import { DossierBrowser } from './Batch'
 import { FileDetail } from './Detail'
 import { ModelInstaller } from './ModelInstaller'
 import { ReviewTools } from './ReviewTools'
-import { collectionKey, compileQuery, relatedVersions } from './library'
+import {
+  collectionKey,
+  compileQuery,
+  historyView,
+  needsRecheck,
+  needsReview,
+  relatedVersions,
+  undoFailed,
+} from './library'
 import { inheritSelection } from './preview'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -146,9 +154,6 @@ function undoAdvice(cause: Entry['undoCause']) {
       return '请核对原位置和归档位置，排除原因后再重试。'
   }
 }
-function needsReview(entry: Entry) {
-  return entry.status === 'conflict' || (entry.status === 'moved' && !!entry.undoError)
-}
 export function HistoryPage({
   s,
   go,
@@ -179,7 +184,10 @@ export function HistoryPage({
     if (filter === 'conflict' && reviewCount === 0) setFilter('all')
   }, [filter, reviewCount])
   const [page, setPage] = useState(0)
-  const [detail, setDetail] = useState<Entry | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const detail = detailId ? s.entries.find((entry) => entry.id === detailId) : null
+  const display = detail && historyView(detail)
+  const setDetail = (entry: Entry | null) => setDetailId(entry?.id ?? null)
   const [selected, select] = useState<Set<string>>(new Set())
   const list = useRef<HTMLDivElement>(null)
   const intent = useMemo(() => compileQuery(query), [query])
@@ -222,10 +230,10 @@ export function HistoryPage({
       },
       (result) => {
         setDetail(result.status === 'cancelled' ? null : result)
-        if (result.status === 'conflict') notify('仍无法确认唯一位置，已保留两端文件')
-        else {
-          notify(result.status === 'moved' ? '原文件在归档位置，已更新记录' : '原文件已回到原位，已更新记录')
-        }
+        if (result.status === 'cancelled') notify('原件仍在原位，已取消未完成的归档')
+        else if (needsRecheck(result)) notify('仍无法确认唯一位置，已保留两端文件')
+        else if (result.status === 'moved') notify('原文件在归档位置，已更新记录')
+        else if (result.status === 'undone') notify('原文件已回到原位，已更新记录')
       },
     )
   const locate = (r: Entry) => task('', () => call('locate', { id: r.id, history: true }))
@@ -329,7 +337,7 @@ export function HistoryPage({
             <Checkmark on={allOn} partial={!allOn && selected.size > 0} />
           </button>
           <span>文件 / 原名</span>
-          <span>归档去向</span>
+          <span>记录位置</span>
           <span>操作时间</span>
           <span>状态</span>
           <span />
@@ -350,7 +358,8 @@ export function HistoryPage({
             </Empty>
           ) : (
             rows.slice(page * 60, page * 60 + 60).map((r) => {
-              const failed = r.status === 'moved' && !!r.undoError
+              const failed = undoFailed(r)
+              const view = historyView(r)
               return (
                 <div
                   key={r.id}
@@ -368,39 +377,38 @@ export function HistoryPage({
                   <button className="file-identity" title="查看归档记录" onClick={() => setDetail(r)}>
                     <KindIcon kind={r.kind} folder={r.directory} />
                     <span className="info-lines">
-                      <strong title={basename(r.destination)}>{basename(r.destination)}</strong>
-                      {failed ? (
-                        <small className="undo-failed-reason" title={'撤销未完成：' + r.undoError}>
-                          {r.undoError}
-                        </small>
-                      ) : (
-                        <small>
-                          {basename(r.source) === basename(r.destination)
-                            ? r.group || r.reason
-                            : '原名 ' + basename(r.source)}
+                      <strong title={view.name}>{view.name}</strong>
+                      {view.secondary && (
+                        <small
+                          className={failed ? 'undo-failed-reason' : undefined}
+                          title={failed ? '撤销未完成：' + view.secondary : view.secondary}
+                        >
+                          {view.secondary}
                         </small>
                       )}
                     </span>
                   </button>
-                  <button className="line-path" title="在资源管理器中定位" onClick={() => locate(r)}>
-                    <PathText p={dirname(r.status === 'undone' ? r.source : r.destination)} s={s} />
-                    <ArrowUpRight size={14} />
-                  </button>
-                  <small>{formatTime(r.time)}</small>
-                  <span
+                  {view.location ? (
+                    <button className="line-path" title="在资源管理器中定位" onClick={() => locate(r)}>
+                      <PathText p={dirname(view.location)} s={s} />
+                      <ArrowUpRight size={14} />
+                    </button>
+                  ) : (
+                    <button className="line-path" onClick={() => setDetail(r)}>
+                      核对两处位置
+                      <ChevronRight size={14} />
+                    </button>
+                  )}
+                  <small>{formatTime(view.time)}</small>
+                  <button
                     className={'state ' + r.status + (failed ? ' undo-failed' : '')}
-                    title={failed ? '撤销未完成：' + r.undoError : undefined}
+                    onClick={() => setDetail(r)}
+                    aria-label={'查看状态说明，' + view.name + '，' + view.label}
+                    title={view.description}
+                    aria-description={view.description}
                   >
-                    {r.status === 'undone'
-                      ? '已撤销'
-                      : r.status === 'moved'
-                        ? failed
-                          ? '已归档 · 撤销未完成'
-                          : r.automatic
-                            ? '自动归档'
-                            : '已归档'
-                        : '需复核'}
-                  </span>
+                    {view.label}
+                  </button>
                   <IconBtn icon={Ellipsis} label="查看记录详情" size={18} onClick={() => setDetail(r)} />
                 </div>
               )
@@ -418,13 +426,26 @@ export function HistoryPage({
           </div>
         </div>
       </div>
-      {detail && (
+      {detail && display && (
         <Overlay title="归档记录" close={() => setDetail(null)}>
           <div className="detail-title">
             <KindIcon kind={detail.kind} size={28} folder={detail.directory} />
-            <strong>{basename(detail.destination)}</strong>
+            <strong>{display.name}</strong>
           </div>
           <dl className="details">
+            {undoFailed(detail) ? (
+              <>
+                <dt>撤销未完成</dt>
+                <dd>{detail.undoError}</dd>
+                <dt>处理建议</dt>
+                <dd>{undoAdvice(detail.undoCause)}</dd>
+              </>
+            ) : (
+              <>
+                <dt>状态</dt>
+                <dd>{needsRecheck(detail) && detail.note ? detail.note : display.description}</dd>
+              </>
+            )}
             <dt>原位置</dt>
             <dd>{detail.source}</dd>
             <dt>归档去向</dt>
@@ -449,32 +470,24 @@ export function HistoryPage({
             )}
             <dt>依据</dt>
             <dd>{detail.reason}</dd>
-            <dt>时间</dt>
+            <dt>记录时间</dt>
             <dd>{new Date(detail.time).toLocaleString()}</dd>
             {detail.reverted && (
               <>
-                <dt>已撤销</dt>
+                <dt>撤销时间</dt>
                 <dd>{new Date(detail.reverted).toLocaleString()}</dd>
               </>
             )}
-            {detail.note && (
+            {detail.note && !needsRecheck(detail) && (
               <>
                 <dt>备注</dt>
                 <dd>{detail.note}</dd>
               </>
             )}
-            {detail.status === 'moved' && detail.undoError && (
+            {undoFailed(detail) && detail.undoFailedAt && (
               <>
-                <dt>撤销未完成</dt>
-                <dd>{detail.undoError}</dd>
-                {detail.undoFailedAt && (
-                  <>
-                    <dt>失败时间</dt>
-                    <dd>{new Date(detail.undoFailedAt).toLocaleString()}</dd>
-                  </>
-                )}
-                <dt>处理建议</dt>
-                <dd>{undoAdvice(detail.undoCause)}</dd>
+                <dt>失败时间</dt>
+                <dd>{new Date(detail.undoFailedAt).toLocaleString()}</dd>
               </>
             )}
           </dl>
@@ -506,16 +519,16 @@ export function HistoryPage({
                 {detail.undoError ? '重试撤销' : '撤销此项'}
               </button>
             )}
-            {detail.status === 'conflict' ? (
+            {needsRecheck(detail) ? (
               <button className="primary" onClick={() => recheck(detail)}>
                 重新核对两端
               </button>
-            ) : (
+            ) : display.location ? (
               <button className="primary" onClick={() => locate(detail)}>
                 在资源管理器中定位
                 <ArrowUpRight size={16} />
               </button>
-            )}
+            ) : null}
           </div>
         </Overlay>
       )}

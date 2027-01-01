@@ -1651,6 +1651,13 @@ button:enabled:hover > .checkmark {
   background: currentColor;
   opacity: 0.78;
 }
+.history-grid button.state {
+  min-height: 30px;
+}
+.history-grid button.state:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .state.ready,
 .state.moved {
   color: #07824d;

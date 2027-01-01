@@ -1862,10 +1862,10 @@ impl Engine {
             (f.path.clone(), f.stamp.clone())
         } else if history {
             let r = self.db.record(id)?;
-            let p = if r.entry.status == "undone" {
-                r.entry.source
-            } else {
-                r.entry.destination
+            let p = match r.entry.status.as_str() {
+                "undone" => r.entry.source,
+                "moved" => r.entry.destination,
+                _ => bail!("尚未确认原件位置，请在整理历史中核对两处路径"),
             };
             (p, r.stamp)
         } else {
