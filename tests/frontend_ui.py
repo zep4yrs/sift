@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import mimetypes
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -10,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from home_layout import MEASURE, MEASURE_TIP, VIEWPORTS, MIN_GAP
+from ui_report import write_review
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
@@ -314,7 +314,7 @@ def run(directory=DIST, output=OUT):
         "首页的三个窗口和 8 px 间距是验收下限",
     )
     output.mkdir(parents=True, exist_ok=True)
-    results, failures = [], []
+    results, failures, diagnostics = [], [], []
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True)
         try:
@@ -333,7 +333,14 @@ def run(directory=DIST, output=OUT):
                         extra = page.evaluate(CHECKS, {"surface": "home" if home else "work"})
                         name = f"{w}x{h}-{label}"
                         page.screenshot(path=output / (name + ".png"), scale="css")
-                        row = {"name": name, "issues": extra}
+                        row = {
+                            "name": name,
+                            "state": label,
+                            "width": w,
+                            "height": h,
+                            "dpr": scale,
+                            "issues": extra,
+                        }
                         results.append(row)
                         visited.append(label)
                         problems.extend(label + " · " + message for message in extra)
@@ -361,9 +368,9 @@ def run(directory=DIST, output=OUT):
                     except Exception as error:
                         problems.append(" ".join(str(error).split())[:400])
                         if not page.is_closed():
-                            page.screenshot(
-                                path=output / f"{w}x{h}-{code}-error.png", scale="css", timeout=3000
-                            )
+                            image = f"{w}x{h}-{code}-error.png"
+                            page.screenshot(path=output / image, scale="css", timeout=3000)
+                            diagnostics.append(image)
                     finally:
                         page.close()
                     if problems:
@@ -385,8 +392,9 @@ def run(directory=DIST, output=OUT):
     total = (len(HOME) + sum(map(len, FLOWS.values()))) * len(VIEWPORTS)
     if total < 75 or len(results) != total or len({row["name"] for row in results}) != total:
         failures.append(f"实际记录 {len(results)}，预期 {total} 个不同场景")
-    report = {"frames": results, "errors": failures}
-    (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
+    report = {"frames": results, "errors": failures, "diagnostics": diagnostics}
+    scenes = (*HOME, *(label for flow in FLOWS.values() for label in flow))
+    write_review(output, "前端验收", "report.json", report, scenes, VIEWPORTS)
     if failures:
         raise SystemExit(f"界面验收未通过，共 {len(failures)} 组问题。请检查 {output}，修复后重新提交。")
     print(f"PASS · 界面验收 {total} 张完整截图 · {output}")

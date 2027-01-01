@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import suppress
-import json
 from pathlib import Path
 from subprocess import TimeoutExpired
 import tempfile
@@ -10,6 +9,7 @@ import tempfile
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 from desktop import MEASURE_TIP, OUT, open_test
+from ui_report import write_review
 
 
 # Device scale here exercises WebView layout. Windows PDF rendering needs a native DPI run.
@@ -94,7 +94,7 @@ async ({ gap, waiting }) => {
 
 
 def run():
-    errors, results = [], []
+    errors, results, diagnostics = [], [], []
     output = OUT / "home-layout"
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="SiftLayout-", ignore_cleanup_errors=True) as tmp, sync_playwright() as pw:
@@ -132,7 +132,7 @@ def run():
                     original = next((item for item in results if item["width"] == width), None)
                     if original and abs(result["diameter"] - original["diameter"]) > 1:
                         result["issues"].append("ring changed size between tasks")
-                    results.append({"state": state, **result})
+                    results.append({"name": name, "state": state, **result})
                     print(name, result, flush=True)
                     if result["issues"]:
                         errors.append(f"{name}: {result['issues']}")
@@ -179,12 +179,14 @@ def run():
             errors.append(str(exc))
             with suppress(PlaywrightError):
                 page.screenshot(path=str(output / "failure.png"), scale="css", timeout=3000)
+                diagnostics.append("failure.png")
             raise
         finally:
             try:
-                (output / "measurements.json").write_text(
-                    json.dumps({"minGap": MIN_GAP, "frames": results, "errors": errors}, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
+                write_review(
+                    output, "WebView2 首页", "measurements.json",
+                    {"minGap": MIN_GAP, "frames": results, "errors": errors, "diagnostics": diagnostics},
+                    ("welcome", "ready", "paused", "waiting", "reduced"), VIEWPORTS,
                 )
             finally:
                 with suppress(PlaywrightError):

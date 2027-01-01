@@ -33,7 +33,9 @@ python -m playwright install --only-shell chromium
 npm run test:frontend
 ```
 
-检查会重新构建应用，在三个窗口中操作真实前端。测试桥只提供合成数据，不能证明磁盘操作正确。打开 `.test-output/frontend-ui/report.json` 中对应的整窗截图。失败时按场景名复现，修复后跑完整命令。增加状态时把样本写进 [ui_fixture.js](tests/ui_fixture.js)，在 [frontend_ui.py](tests/frontend_ui.py) 登记入口、交互和预期截图，通用测量放在 [ui_checks.js](tests/ui_checks.js)。不要只加一张手工截图。
+检查会重新构建应用，在三个窗口中操作真实前端。测试桥只提供合成数据，不能证明磁盘操作正确。打开 `.test-output/frontend-ui/index.html` 对照三个尺寸，点击缩略图看原图，测量记录在同目录的 `report.json`。失败时按场景名复现，修复后跑完整命令。
+
+增加状态时把样本写进 [ui_fixture.js](tests/ui_fixture.js)，在 [frontend_ui.py](tests/frontend_ui.py) 登记入口、交互和预期截图。在 [ui_report.py](tests/ui_report.py) 标明中文场景名，通用测量放在 [ui_checks.js](tests/ui_checks.js)。不要只加一张手工截图。
 
 首页快速复测还要使用当前源码构建的调试程序。运行完整桌面套件另装 `python -m pip install Pillow psutil pymupdf`。
 
@@ -47,7 +49,7 @@ python tests/home_layout.py
 
 `npm test` 覆盖前端与两版内核。`npm run test:desktop` 另建标准版调试程序并跑窗口操作。没有在对应程序中运行过的场景请标为「未验证」。WebView 模拟缩放和 Windows 系统缩放要分开记录。
 
-[GitHub](.github/workflows/windows.yml) 和 [CNB](.cnb.yml) 对面向 main 的 PR 及其更新执行界面检查。GitHub 的 `frontend-ui` 和 `home-layout` 保留截图、测量结果 7 天，`verify` 另验 Windows 前端及两版内核。CNB 运行 Linux 前端验收，涉及首页时另附本次 Windows 实机的测量结果和关键截图。缺失、失败、取消、跳过或过期的结果都不放行。
+[GitHub](.github/workflows/windows.yml) 和 [CNB](.cnb.yml) 对面向 main 的 PR 及其更新执行界面检查。GitHub 的 `frontend-ui` 和 `home-layout` 保留截图、测量结果 7 天。下载并解压对应检查的附件，打开 `index.html`。只看当次运行中与改动有关的场景。`verify` 另验 Windows 前端及两版内核。CNB 运行 Linux 前端验收，涉及首页时另附本次 Windows 实机的测量结果和关键截图。缺失、失败、取消、跳过或过期的结果都不放行。
 
 ## 发起和复审 PR
 
