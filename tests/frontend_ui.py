@@ -1,0 +1,348 @@
+"""Render the production bundle with an isolated in-memory Tauri bridge. No user files."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from home_layout import MEASURE, MEASURE_TIP, VIEWPORTS, MIN_GAP
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist"
+OUT = ROOT / ".test-output" / "frontend-ui"
+BRIDGE = Path(__file__).with_name("ui_fixture.js")
+ORIGIN = "https://sift.invalid"
+
+
+def serve(route, directory, problems):
+    url = urlsplit(route.request.url)
+    path = (directory / unquote(url.path).lstrip("/")).resolve()
+    if path == directory:
+        path = directory / "index.html"
+    if (
+        url.scheme != "https"
+        or url.netloc != "sift.invalid"
+        or not path.is_relative_to(directory)
+        or not path.is_file()
+    ):
+        problems.append(f"Unexpected resource {url.netloc}{url.path}")
+        route.abort()
+        return
+    kind = {".js": "text/javascript", ".woff2": "font/woff2"}.get(path.suffix) or mimetypes.guess_type(path)[
+        0
+    ]
+    route.fulfill(path=path, content_type=kind or "application/octet-stream")
+
+
+def open_scene(page, scene):
+    page.goto(ORIGIN + "/?scene=" + scene, wait_until="load")
+    page.locator("main.home").wait_for(state="visible")
+    page.evaluate("document.fonts.ready")
+    page.mouse.move(3, 3)
+    page.wait_for_timeout(720)
+
+
+def session(browser, view, directory, problems):
+    width, height, scale = view
+    page = browser.new_page(
+        viewport={"width": width, "height": height},
+        device_scale_factor=scale,
+        locale="zh-CN",
+        timezone_id="Asia/Shanghai",
+        service_workers="block",
+    )
+    page.set_default_timeout(4500)
+    page.route("**/*", lambda route: serve(route, directory, problems))
+    page.add_init_script(path=BRIDGE)
+    page.on("pageerror", lambda e: problems.append(str(e)))
+    return page
+
+
+CHECKS = "(" + Path(__file__).with_name("ui_checks.js").read_text(encoding="utf8") + ")"
+HOME = ("welcome", "ready", "paused", "waiting", "reduced", "suggest", "interrupted")
+# Every name must produce a measurement and a screenshot. A missing scene cannot pass.
+FLOWS = {
+    "setup": ("sample-tip", "setup"),
+    "sample": ("sample-download",),
+    "prefs": ("watch-tip", "settings"),
+    "pending": ("waiting-list",),
+    "interruption": ("interrupted-history",),
+    "history": ("undo-failures", "retry-detail", "retry-confirm"),
+    "preview": ("existing", "plan", "content", "confirm"),
+}
+START = {
+    "setup": "welcome",
+    "sample": "welcome",
+    "prefs": "ready",
+    "pending": "waiting",
+    "interruption": "interrupted",
+    "history": "history",
+    "preview": "files",
+}
+
+
+def require(value, message):
+    if not value:
+        raise AssertionError(message)
+
+
+def button(page, name):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def calls(page, op):
+    return page.evaluate("op => siftProbe.calls.filter(r=>r.op===op)", op)
+
+
+def inspect_tip(page, target):
+    layer = page.locator(".home-coach")
+    require(layer.count() == 1 and layer.get_attribute("data-target") == target, f"引导未对准 {target}")
+    problems = layer.evaluate(MEASURE_TIP)
+    require(not problems, "、".join(problems))
+
+
+def verify_detector(page):
+    """A green run must also demonstrate that known-bad renderings fail."""
+    open_scene(page, "waiting")
+    require(not page.evaluate(CHECKS, {"surface": "home"}), "反例测试的原始窗口未通过验收")
+    # Only mutate a disposable page, never the application bundle or its fixture.
+    page.evaluate("""() => {
+        const extra = document.createElement('div')
+        document.querySelector('.activity-zone').append(extra)
+        const duplicate = document.createElement('span')
+        duplicate.textContent = '自动整理范围'
+        document.querySelector('.home-foot').append(duplicate)
+        const cover = document.createElement('div')
+        cover.style.cssText = 'position:fixed;inset:0;z-index:99999'
+        document.body.append(cover)
+    }""")
+    page.add_style_tag(
+        content="""
+        .receipt-status { width:1px !important; max-width:1px !important; overflow:hidden !important }
+        :root { --blue:#ffee00 !important }
+    """
+    )
+    findings = page.evaluate(CHECKS, {"surface": "home"})
+    for label in [
+        "控件被遮挡",
+        "关键状态或标题被截断",
+        "环下必须只有一条回执",
+        "首页重复展示整理范围",
+        "基础色偏离",
+    ]:
+        require(any(error.startswith(label) for error in findings), "检查器未拦住反例 · " + label)
+    print("PASS · 遮挡、状态截断、多条回执、重复说明、错误基础色均被拦截", flush=True)
+
+
+def inspect_home(page, state):
+    waiting = state in ("waiting", "reduced")
+    geometry = page.evaluate(MEASURE, {"gap": MIN_GAP, "waiting": waiting})
+    if state in ("welcome", "ready"):
+        inspect_tip(page, "setup" if state == "welcome" else "existing")
+    else:
+        require(page.locator(".home-coach").count() == 0, "任务、暂停或授权提示出现后引导应退出")
+    if waiting:
+        require(page.locator(".receipt-status").all_inner_texts() == ["仍在原位"], "等待时必须保留原件位置")
+        require("299 秒" in page.locator(".receipt").inner_text(), "等待时间与快照不一致")
+        require("已移入" not in page.locator(".activity-zone").inner_text(), "未移动却显示成功")
+    if state == "suggest":
+        require(page.locator(".live-caption").inner_text().strip() == "只生成建议", "未获授权却承诺自动整理")
+        require(button(page, "调整自动程度").is_visible(), "缺少授权调整入口")
+    if state == "paused":
+        require(
+            "已暂停" in page.locator(".live-caption").inner_text() and button(page, "恢复整理").is_visible(),
+            "暂停状态和恢复入口不一致",
+        )
+    if state == "interrupted":
+        require(
+            button(page, "核对记录").is_visible() and not button(page, "恢复整理").count(),
+            "中断未核对就给出恢复入口",
+        )
+    return geometry
+
+
+def flow(page, code, take):
+    if code in ("setup", "sample"):
+        button(page, "下一条提示").click()
+        inspect_tip(page, "sample")
+        if code == "sample":
+            button(page, "用样本体验").click()
+            page.locator('[data-tip="download"]').wait_for()
+            page.locator(".toast").wait_for(state="hidden", timeout=7000)
+            inspect_tip(page, "download")
+            require(len(calls(page, "enter_lab")) == 1, "样本入口没有进入隔离体验区")
+            take("sample-download")
+        else:
+            take("sample-tip")
+            button(page, "收起提示").click()
+            expect(page.locator(".home-coach")).to_have_count(0)
+            button(page, "开始设置").click()
+            expect(button(page, "下一步")).to_be_visible()
+            take("setup")
+    elif code == "prefs":
+        button(page, "下一条提示").click()
+        inspect_tip(page, "watch")
+        require("5 分钟" in page.locator(".coach-bubble").inner_text(), "新下载提示未采用生效的等待时间")
+        take("watch-tip")
+        button(page, "设置").click()
+        expect(page.locator(".settings-shell")).to_contain_text("文档 · 等待 5 分钟")
+        take("settings")
+    elif code == "pending":
+        button(page, "查看进度").click()
+        expect(page.locator("h1")).to_have_text("待核对")
+        expect(page.locator(".file-identity")).to_contain_text("项目验收材料")
+        expect(button(page, "确认归档")).to_be_disabled()
+        take("waiting-list")
+    elif code == "interruption":
+        button(page, "核对记录").click()
+        expect(page.locator(".file-identity")).to_have_count(1)
+        expect(page.locator(".file-identity")).to_contain_text("记录1.txt")
+        take("interrupted-history")
+    elif code == "history":
+        button(page, "整理历史").click()
+        button(page, "需复核 2").click()
+        expect(page.locator(".file-identity")).to_have_count(2)
+        expect(page.locator(".undo-failed-reason")).to_have_count(2)
+        take("undo-failures")
+        page.locator(".file-identity").filter(has_text="记录2.txt").click()
+        dialog = page.locator("dialog[open]")
+        expect(dialog).to_contain_text("原名被占用")
+        expect(dialog).to_contain_text("移开或改名占位文件")
+        take("retry-detail")
+        button(page, "重试撤销").click()
+        expect(dialog.locator(".summary-list")).to_contain_text("记录2.txt")
+        expect(dialog.locator(".summary-list")).not_to_contain_text("记录1.txt")
+        expect(button(page, "确认撤销")).to_be_enabled()
+        take("retry-confirm")
+        button(page, "取消").click()
+        expect(dialog).to_have_count(0)
+    elif code == "preview":
+        inspect_tip(page, "existing")
+        button(page, "预览已有文件").click()
+        expect(page.locator(".file-identity")).to_have_count(1)
+        take("existing")
+        page.locator(".file-identity").click()
+        plan = page.get_by_role("tab", name="整理方案", exact=True)
+        content = page.get_by_role("tab", name="查看内容", exact=True)
+        expect(plan).to_have_attribute("aria-selected", "true")
+        plan.focus()
+        plan.press("ArrowRight")
+        expect(content).to_be_focused()
+        require(not calls(page, "preview"), "键盘仅移动焦点就读取了原件")
+        take("plan")
+        content.press("Enter")
+        expect(page.locator("pre.preview-text")).to_contain_text("合成样本正文")
+        require(len(calls(page, "preview")) == 1, "查看一次触发了多次读取")
+        require(not page.locator("dialog .actions .primary").count(), "查看内容时出现执行动作")
+        take("content")
+        plan.click()
+        page.wait_for_function("siftProbe.calls.some(c=>c.op==='release_preview')")
+        release = calls(page, "release_preview")
+        require(
+            len(release) == 1
+            and release[0].get("lease")
+            and release[0]["lease"] == calls(page, "preview")[0].get("lease"),
+            "关闭了错误的预览",
+        )
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog[open]")).to_have_count(0)
+        button(page, "选择全部可归档文件").click()
+        button(page, "确认归档 1 项").click()
+        expect(page.locator("dialog .summary-list")).to_contain_text("来自下载")
+        expect(button(page, "确认移动")).to_be_enabled()
+        take("confirm")
+        button(page, "取消").click()
+        expect(page.locator("dialog[open]")).to_have_count(0)
+
+
+def run(directory=DIST, output=OUT):
+    directory = directory.resolve()
+    require((directory / "index.html").is_file(), "缺少已构建的界面，请先运行 npm run build")
+    require(
+        MIN_GAP >= 8 and {(900, 630, 1), (1200, 784, 1.5), (1600, 930, 1.25)} <= set(VIEWPORTS),
+        "首页的三个窗口和 8 px 间距是验收下限",
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    results, failures = [], []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            for view in VIEWPORTS:
+                w, h, scale = view
+                for code in (*HOME, *FLOWS):
+                    problems = []
+                    page = session(browser, view, directory, problems)
+                    expected = list(FLOWS.get(code, (code,)))
+                    visited = []
+
+                    def take(label):
+                        page.mouse.move(3, 3)
+                        page.wait_for_timeout(350)
+                        home = page.locator("main.home").count() > 0
+                        extra = page.evaluate(CHECKS, {"surface": "home" if home else "work"})
+                        name = f"{w}x{h}-{label}"
+                        page.screenshot(path=output / (name + ".png"), scale="css")
+                        row = {"name": name, "issues": extra}
+                        results.append(row)
+                        visited.append(label)
+                        problems.extend(label + " · " + message for message in extra)
+                        if code in HOME:
+                            measured = inspect_home(page, code)
+                            require(
+                                (measured["width"], measured["height"]) == (w, h)
+                                and abs(measured["dpr"] - scale) < 0.01,
+                                "窗口尺寸或缩放不符合要求",
+                            )
+                            row.update({k: v for k, v in measured.items() if k != "issues"})
+                            row["issues"].extend(measured["issues"])
+                            problems.extend(measured["issues"])
+
+                    try:
+                        if code == "reduced":
+                            page.emulate_media(reduced_motion="reduce")
+                        open_scene(page, START.get(code, code))
+                        if code in HOME:
+                            take(code)
+                        else:
+                            flow(page, code, take)
+                        require(visited == expected, f"场景不全，期望 {expected}，实际 {visited}")
+                        require(not page.evaluate("siftProbe.unexpected.length"), "触发了意外的本机操作")
+                    except Exception as error:
+                        problems.append(" ".join(str(error).split())[:400])
+                        if not page.is_closed():
+                            page.screenshot(
+                                path=output / f"{w}x{h}-{code}-error.png", scale="css", timeout=3000
+                            )
+                    finally:
+                        page.close()
+                    if problems:
+                        failures.append(f"{w}x{h} {code} · " + " | ".join(dict.fromkeys(problems)))
+                        print("FAIL", failures[-1], flush=True)
+                    else:
+                        print("PASS", w, h, code, flush=True)
+            if not failures:
+                page = session(browser, VIEWPORTS[0], directory, failures)
+                try:
+                    verify_detector(page)
+                except Exception as error:
+                    failures.append("反例自检失败 · " + str(error)[:400])
+                finally:
+                    page.close()
+        finally:
+            browser.close()
+    total = (len(HOME) + sum(map(len, FLOWS.values()))) * len(VIEWPORTS)
+    if total < 63 or len(results) != total or len({row["name"] for row in results}) != total:
+        failures.append(f"实际记录 {len(results)}，预期 {total} 个不同场景")
+    report = {"frames": results, "errors": failures}
+    (output / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
+    if failures:
+        raise SystemExit(f"界面验收未通过，共 {len(failures)} 组问题。请检查 {output}，修复后重新提交。")
+    print(f"PASS · 界面验收 {total} 张完整截图 · {output}")
+
+
+if __name__ == "__main__":
+    run()

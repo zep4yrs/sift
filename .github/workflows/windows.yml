@@ -2,7 +2,7 @@ name: Windows checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/verify-*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -53,8 +53,48 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Check distribution metadata
         run: node scripts/verify-source.mjs
-      - name: TypeScript, Rust formatting, Clippy, standard and Lite tests
+      - name: Install the isolated browser
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.65.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install --only-shell chromium
+      - name: Render the UI, then check Rust formatting, Clippy, standard and Lite
+        env:
+          PYTHONUTF8: '1'
         run: npm test
+      - name: Keep Windows UI diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-frontend-ui
+          path: .test-output/frontend-ui/
+          retention-days: 7
+
+  frontend-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *node
+      - *dependencies
+      - name: Install Chromium and Chinese fonts
+        run: |
+          python -m venv "$RUNNER_TEMP/sift-venv"
+          source "$RUNNER_TEMP/sift-venv/bin/activate"
+          python -m pip install --disable-pip-version-check playwright==1.65.2
+          python -m playwright install --with-deps --only-shell chromium
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+      - name: Check the rendered production bundle and interaction paths
+        run: npm run test:frontend
+      - name: Keep screenshots and measurements for review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-ui
+          path: .test-output/frontend-ui/
+          if-no-files-found: error
+          retention-days: 7
 
   home-layout:
     # Retest windows-latest once the hosted WebView2 issue is resolved.
@@ -81,3 +121,11 @@ jobs:
           python -m pip install --disable-pip-version-check playwright==1.65.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/home_layout.py
+      - name: Keep WebView2 screenshots and measurements
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: home-layout
+          path: .test-output/home-layout/
+          if-no-files-found: error
+          retention-days: 7

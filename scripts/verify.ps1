@@ -9,8 +9,7 @@ function Invoke-SiftCheck([string]$Program,[string[]]$Flags){
 try{
     if ($Offline){$env:CARGO_NET_OFFLINE='true'}
     $manifest=@('--manifest-path','src-tauri/Cargo.toml')
-    Invoke-SiftCheck 'node.exe' @('--test','tests/library.test.mjs')
-    Invoke-SiftCheck 'npm.cmd' @('run','build')
+    Invoke-SiftCheck 'npm.cmd' @('run','test:frontend')
     Invoke-SiftCheck 'cargo.exe' (@('fmt')+$manifest+@('--','--check'))
     Invoke-SiftCheck 'cargo.exe' (@('clippy','--locked','--all-targets')+$manifest+@('--','-D','warnings'))
     $flags=@('test','--locked')+$manifest

@@ -1,5 +1,5 @@
 main:
-  push:
+  push: &sift_checks
     - docker:
         image: node:24-bookworm
       stages:
@@ -11,6 +11,17 @@ main:
           script: node --test tests/library.test.mjs
         - name: Type-check and build the desktop frontend
           script: npm run build
+        - name: Frontend UI acceptance
+          image: mcr.microsoft.com/playwright/python:v1.65.2-noble
+          script: |
+            set -eu
+            python -m pip install --disable-pip-version-check --index-url https://mirrors.cloud.tencent.com/pypi/simple playwright==1.65.2
+            python tests/frontend_ui.py
+  pull_request: *sift_checks
+
+# Run the same checks on the exact commit before synchronising the two main branches.
+'codex/verify-*':
+  push: *sift_checks
 
 # First publish GitHub assets, then push the matching version tag to CNB.
 $:

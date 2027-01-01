@@ -13,6 +13,7 @@
     "desktop": "tauri dev",
     "release": "tauri build --bundles nsis",
     "test": "pwsh -NoProfile -File scripts/verify.ps1",
+    "test:frontend": "node --test tests/library.test.mjs && npm run build && python tests/frontend_ui.py",
     "test:desktop": "pwsh -NoProfile -File scripts/verify.ps1 -Ui",
     "test:all": "pwsh -NoProfile -File scripts/verify.ps1 -Ui -Vision -ReleaseArtifacts",
     "package:windows": "pwsh -NoProfile -File scripts/release.ps1",

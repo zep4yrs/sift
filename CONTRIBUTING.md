@@ -18,11 +18,24 @@ Windows 环境与完整命令见[开发与发布](docs/开发与发布.md)。首
 | --- | --- |
 | 仅文档、示例、模板 | 检查链接与 `git diff --check`，打开改过的页面或实跑改过的命令。无需桌面全套或模型基准 |
 | 应用代码 | `npm test`，加上受影响的正常、失败和恢复用例。功能涉及标准版与 Lite 差异时分别验证 |
+| 任意界面、文案、动效、窗口或交互 | `npm run test:frontend`（已包含在 `npm test` 中）。为新增或改变的状态补充可执行场景，检查本次完整窗口及点击去向 |
 | 首页与共用样式 | 跑[首页布局检查](tests/home_layout.py)，附问题前后完整窗口、关键状态及最小窗口。人工核对文案、层级、焦点和动效 |
 | 桌面流程与跨模块变更 | `npm run test:desktop`，外加本次路径尚未覆盖的场景。改持久化时补旧档案升级和重启验证 |
 | 文件操作、识别或性能 | 记录逐项来源、目标、摘要、读写与调用计数中相关的部分。批处理给两档规模对照和中断恢复结果 |
 
-首页快速复测使用当前源码构建的调试程序。安装 Python 3.11+ 和 `playwright`。运行完整桌面套件可用 `python -m pip install playwright Pillow psutil pymupdf` 安装依赖。
+### 界面验收
+
+首次运行先安装 Python 3.11+ 和浏览器。以下命令在仓库根目录执行。
+
+```powershell
+python -m pip install playwright==1.65.2
+python -m playwright install --only-shell chromium
+npm run test:frontend
+```
+
+检查会重新构建应用，在三个窗口中操作真实前端。测试桥只提供合成数据，不能证明磁盘操作正确。打开 `.test-output/frontend-ui/report.json` 中对应的整窗截图。失败时按场景名复现，修复后跑完整命令。增加状态时把样本写进 [ui_fixture.js](tests/ui_fixture.js)，在 [frontend_ui.py](tests/frontend_ui.py) 登记入口、交互和预期截图，通用测量放在 [ui_checks.js](tests/ui_checks.js)。不要只加一张手工截图。
+
+首页快速复测还要使用当前源码构建的调试程序。运行完整桌面套件另装 `python -m pip install Pillow psutil pymupdf`。
 
 ```powershell
 npm run build
@@ -34,7 +47,7 @@ python tests/home_layout.py
 
 `npm test` 覆盖前端与两版内核。`npm run test:desktop` 另建标准版调试程序并跑窗口操作。没有在对应程序中运行过的场景请标为「未验证」。WebView 模拟缩放和 Windows 系统缩放要分开记录。
 
-[GitHub 的 Windows 检查](.github/workflows/windows.yml)在面向 main 的 PR 和主分支推送上额外运行标准版首页布局检查，日志按场景列出间距。[CNB 主分支流水线](.cnb.yml)在 Linux 上检查源码与前端。提交涉及首页的 CNB PR 时，请附 Windows 本机的测量结果和关键截图。两端都需要人工核对状态含义与操作去向。
+[GitHub](.github/workflows/windows.yml) 和 [CNB](.cnb.yml) 对面向 main 的 PR 及其更新执行界面检查。GitHub 的 `frontend-ui` 和 `home-layout` 保留截图、测量结果 7 天，`verify` 另验 Windows 前端及两版内核。CNB 运行 Linux 前端验收，涉及首页时另附本次 Windows 实机的测量结果和关键截图。缺失、失败、取消、跳过或过期的结果都不放行。
 
 ## 发起和复审 PR
 

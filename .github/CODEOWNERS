@@ -1,0 +1,15 @@
+# Changes to what users see and how we verify it require the same review.
+/src/ @zep4yrs
+/public/ @zep4yrs
+/index.html @zep4yrs
+/src-tauri/tauri*.json @zep4yrs
+/tests/ @zep4yrs
+/scripts/ @zep4yrs
+/package*.json @zep4yrs
+/vite.config.* @zep4yrs
+/.github/ @zep4yrs
+/.cnb.yml @zep4yrs
+/docs/视觉语言规范.* @zep4yrs
+/docs/工程约束.md @zep4yrs
+/CONTRIBUTING.md @zep4yrs
+/PULL_REQUEST_TEMPLATE.md @zep4yrs
