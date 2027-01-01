@@ -112,6 +112,7 @@ def verify_detector(page):
     # Only mutate a disposable page, never the application bundle or its fixture.
     page.evaluate("""() => {
         const extra = document.createElement('div')
+        extra.textContent = '第二条任务'
         document.querySelector('.activity-zone').append(extra)
         const duplicate = document.createElement('span')
         duplicate.textContent = '自动整理范围'
@@ -330,6 +331,7 @@ def run(directory=DIST, output=OUT):
                     verify_detector(page)
                 except Exception as error:
                     failures.append("反例自检失败 · " + str(error)[:400])
+                    print("FAIL", failures[-1], flush=True)
                 finally:
                     page.close()
         finally:
