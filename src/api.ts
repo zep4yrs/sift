@@ -291,6 +291,13 @@ export interface Report {
   batch: string
 }
 export interface Snapshot {
+  build: {
+    version: string
+    edition: 'standard' | 'lite' | 'custom'
+    debug: boolean
+    arch: string
+    revision: string | null
+  }
   indexing: IndexStatus
   config: Config
   draft: { config: Config; step: number } | null

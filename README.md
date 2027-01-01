@@ -114,6 +114,6 @@ npm run desktop
 
 [构建、测试和发布](docs/开发与发布.md) · [使用手册](docs/使用说明.md) · [视觉语言规范](docs/视觉语言规范.md) · [问题反馈](https://github.com/zep4yrs/sift/issues) · [GitHub](https://github.com/zep4yrs/sift) · [CNB](https://cnb.cool/feng-qiao/sift)
 
-反馈误分类时，请提供脱敏的文件名、预期分组和实际结果，避免上传原件、私人路径或数据库。改动移动与撤销逻辑时，请附临时目录测试，核对原件和目标。
+反馈问题时，开发版可点击“设置”标题旁的版本号复制构建信息。反馈误分类请提供脱敏的文件名、预期分组和实际结果，避免上传原件、私人路径或数据库。改动移动与撤销逻辑时，请附临时目录测试，核对原件和目标。
 
 拾序自有代码采用 [GPL-3.0-only](LICENSE)，不提供担保。模型、字库和第三方代码保留各自许可，见 [NOTICE](NOTICE.txt) 和 [第三方声明](src-tauri/THIRD-PARTY.txt)。发布修改版时请标明修改和来源。

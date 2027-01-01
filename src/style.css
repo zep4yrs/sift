@@ -1726,6 +1726,30 @@ button:enabled:hover > .checkmark {
 .settings-shell {
   width: min(75vw, 818px);
 }
+.settings-shell .build-copy {
+  color: var(--gray);
+  font-size: 13px;
+  min-height: 32px;
+  gap: 7px;
+}
+.settings-shell .build-copy:is(:hover, :focus-visible) {
+  color: var(--blue);
+}
+.build-text {
+  width: 100%;
+  margin: 16px 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  font: inherit;
+  line-height: 1.6;
+  resize: none;
+  user-select: text;
+}
+.build-text:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
 .prefs-body {
   padding: 0 6px 18px 0;
 }

@@ -462,6 +462,17 @@ fn dispatch(app: &AppHandle, ctl: &Controls, req: Op) -> Result<Value> {
         }
         Op::State => {
             let mut snapshot = serde_json::to_value(s.engine.state()?)?;
+            snapshot["build"] = json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "revision": option_env!("SIFT_BUILD_REVISION"),
+                "debug": cfg!(debug_assertions),
+                "arch": std::env::consts::ARCH,
+                "edition": match (cfg!(feature = "paddle"), cfg!(feature = "semantic")) {
+                    (true, true) => "standard",
+                    (false, false) => "lite",
+                    _ => "custom",
+                },
+            });
             snapshot["vision"] = json!(s.engine.vision_dir()?.is_some());
             snapshot["autoStart"] = json!(app.autolaunch().is_enabled().unwrap_or(false));
             return Ok(snapshot);
@@ -706,6 +717,9 @@ fn run() -> Result<()> {
             }
         })
         .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(concat!("拾序 · Sift ", env!("CARGO_PKG_VERSION")));
+            }
             let data = app.path().app_local_data_dir()?.join("profiles");
             #[cfg(debug_assertions)]
             let data = std::env::var_os("SIFT_TEST_HOME")

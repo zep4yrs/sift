@@ -163,6 +163,7 @@
     source: '',
   }
   const state = {
+    build: { version: '1.0.0', edition: 'standard', debug: true, arch: 'x86_64', revision: '123456789abc' },
     indexing: { phase: 'idle', processed: 0, total: 0, skipped: 0, saved: 0 },
     config,
     places,
@@ -211,7 +212,16 @@
   }
   const calls = []
   const unexpected = []
-  window.siftProbe = { calls, unexpected }
+  const probe = { calls, unexpected, copied: [], denyClipboard: false }
+  window.siftProbe = probe
+  Object.defineProperty(navigator, 'clipboard', {
+    value: {
+      async writeText(value) {
+        if (probe.denyClipboard) throw new DOMException('Test clipboard blocked', 'NotAllowedError')
+        probe.copied.push(value)
+      },
+    },
+  })
   window.isTauri = true
   let sequence = 0
   window.__TAURI_INTERNALS__ = {

@@ -719,6 +719,45 @@ def setup_mixed(p,root,click):
     return user,source,trips,packages,other
 
 def exercise(p,root,click,button,case,restart=None):
+    if case=="version":
+        info=app_state(p)["build"]
+        assert info["version"]==json.loads((ROOT/"package.json").read_text(encoding="utf8"))["version"]
+        assert info["debug"] and info["arch"]=="x86_64"
+        assert info["edition"] in ("standard","lite")
+        if info["revision"] is not None:
+            assert len(info["revision"])==12 and all(c in "0123456789abcdef" for c in info["revision"])
+        edition="标准版" if info["edition"]=="standard" else "Lite"
+        base="源码基线 "+info["revision"] if info["revision"] else "无提交信息"
+        label=f'v{info["version"]} · {edition}'
+        expected=f"拾序 · Sift {label} · Windows x64 · 调试构建 · {base}"
+        # Exercise the real WebView and native metadata without touching the user's clipboard.
+        p.evaluate("""() => {
+          window.copiedForTest = []
+          Object.defineProperty(navigator, 'clipboard', {value:{writeText: async text => {
+            if (window.copiedForTest.length) throw Error('clipboard busy')
+            window.copiedForTest.push(text)
+          }}})
+        }""")
+        finish_setup(p,click,button)
+        click("设置")
+        copy=button("复制版本信息")
+        expect(copy).to_have_text(label)
+        copy.click()
+        expect(p.locator(".toast")).to_have_text("已复制版本信息")
+        assert p.evaluate("window.copiedForTest")==[expected]
+        capture(p,"67-build-info")
+        click("偏好")
+        copy.press("Enter")
+        version=p.get_by_role("textbox",name="版本信息",exact=True)
+        expect(version).to_have_value(expected)
+        expect(version).to_be_focused()
+        assert version.evaluate("e => e.selectionStart===0 && e.selectionEnd===e.value.length")
+        capture(p,"68-copy-manually")
+        p.keyboard.press("Escape")
+        expect(version).to_have_count(0)
+        expect(copy).to_be_focused()
+        print("PASS version", expected,flush=True)
+        return
     if case=="preview":
         import pymupdf, psutil
         user=root/"模拟用户"; source=user/"下载"
@@ -2309,5 +2348,5 @@ def exercise(p,root,click,button,case,restart=None):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","autosort","onboarding","guide","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live","undo_failed","preview","selection"],default="full")
+    parser.add_argument("--case",choices=["inspect","tour","full","setup","stress","ai","autosort","onboarding","guide","compact","misgroup","background","recall","twins","many","habits","media","installer","installer_error","installer_live","undo_failed","preview","selection","version"],default="full")
     args=parser.parse_args();run(args.case)

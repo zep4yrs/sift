@@ -68,7 +68,7 @@ HOME = ("welcome", "ready", "paused", "waiting", "reduced", "suggest", "interrup
 FLOWS = {
     "setup": ("sample-tip", "setup"),
     "sample": ("sample-download",),
-    "prefs": ("watch-tip", "settings"),
+    "prefs": ("watch-tip", "settings", "copy-version", "manual-copy"),
     "pending": ("waiting-list",),
     "interruption": ("interrupted-history",),
     "history": ("undo-failures", "retry-detail", "retry-confirm"),
@@ -194,6 +194,29 @@ def flow(page, code, take):
         button(page, "设置").click()
         expect(page.locator(".settings-shell")).to_contain_text("文档 · 等待 5 分钟")
         take("settings")
+        copy = button(page, "复制版本信息")
+        expect(copy).to_have_text("v1.0.0 · 标准版")
+        expected = "拾序 · Sift v1.0.0 · 标准版 · Windows x64 · 调试构建 · 源码基线 123456789abc"
+        copy.click()
+        expect(page.locator(".toast")).to_have_text("已复制版本信息")
+        require(page.evaluate("siftProbe.copied") == [expected], "复制内容包含多余信息或缺失构建信息")
+        take("copy-version")
+        button(page, "偏好").click()
+        page.evaluate("siftProbe.denyClipboard = true")
+        copy.press("Enter")
+        field = page.get_by_role("textbox", name="版本信息", exact=True)
+        expect(field).to_be_focused()
+        expect(field).to_have_value(expected)
+        require(
+            field.evaluate("el => el.selectionStart === 0 && el.selectionEnd === el.value.length"),
+            "未选中版本文本",
+        )
+        require(page.evaluate("siftProbe.copied") == [expected], "剪贴板拒绝后仍显示写入")
+        expect(page.locator(".toast")).to_be_hidden()
+        take("manual-copy")
+        page.keyboard.press("Escape")
+        expect(field).to_have_count(0)
+        expect(copy).to_be_focused()
     elif code == "pending":
         button(page, "查看进度").click()
         expect(page.locator("h1")).to_have_text("待核对")
@@ -245,6 +268,7 @@ def flow(page, code, take):
         take("restored-detail")
         page.keyboard.press("Escape")
         expect(dialog).to_have_count(0)
+        expect(restored.locator(".state")).to_be_focused()
         button(page, "需复核 3").click()
         expect(rows).to_have_count(3)
         expect(button(page, "核对两处位置")).to_have_count(3)
@@ -390,7 +414,7 @@ def run(directory=DIST, output=OUT):
         finally:
             browser.close()
     total = (len(HOME) + sum(map(len, FLOWS.values()))) * len(VIEWPORTS)
-    if total < 75 or len(results) != total or len({row["name"] for row in results}) != total:
+    if total < 81 or len(results) != total or len({row["name"] for row in results}) != total:
         failures.append(f"实际记录 {len(results)}，预期 {total} 个不同场景")
     report = {"frames": results, "errors": failures, "diagnostics": diagnostics}
     scenes = (*HOME, *(label for flow in FLOWS.values() for label in flow))

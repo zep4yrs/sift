@@ -24,7 +24,7 @@ try{
     }
     if($Ui){
         Invoke-SiftCheck 'python.exe' @('tests/home_layout.py')
-        $cases=@('compact','misgroup','onboarding','full','stress','background','recall','twins','many','habits','media','installer_error','guide','autosort','preview','selection','undo_failed')
+        $cases=@('compact','misgroup','onboarding','full','stress','background','recall','twins','many','habits','media','installer_error','guide','autosort','preview','selection','undo_failed','version')
         if($Vision){$cases+='ai'}
         foreach ($case in $cases){
             Invoke-SiftCheck 'python.exe' @('tests/desktop.py','--case',$case)

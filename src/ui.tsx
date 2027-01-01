@@ -30,7 +30,7 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { frame, type Kind, type Snapshot } from './api'
 export {
   ArrowLeft,
@@ -231,7 +231,9 @@ export function Overlay({
   wide?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  // Close while the dialog is still attached so the browser can return focus
+  // to its trigger. Passive cleanup runs after the portal has been removed.
+  useLayoutEffect(() => {
     const d = ref.current
     if (!d) return
     d.showModal()

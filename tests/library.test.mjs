@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import { homeActivity, waitLabel } from '../src/homeStatus.ts'
+import { buildLabel } from '../src/buildInfo.ts'
 import assert from 'node:assert/strict'
 import {
   compileQuery,
@@ -40,6 +41,26 @@ const corpus = [
   sample('Filing_2025.PDF', { time: stamp(2025, 12, 1, 0) }),
 ]
 const hits = (q) => corpus.filter(compileQuery(q, when).matches).map((e) => e.id)
+test('feedback includes only the app build, independent of optional model state or private paths', () => {
+  const info = {
+    version: '1.1.2',
+    edition: 'lite',
+    debug: false,
+    arch: 'x86_64',
+    revision: null,
+    source: 'X:\\合成样本\\隐私.txt',
+    log: 'not for feedback',
+  }
+  assert.deepEqual(buildLabel(info), {
+    label: 'v1.1.2 · Lite',
+    text: '拾序 · Sift v1.1.2 · Lite · Windows x64 · 发布构建 · 无提交信息',
+  })
+  assert.equal(buildLabel({ ...info, revision: info.source }).text, buildLabel(info).text)
+  assert.equal(
+    buildLabel({ ...info, debug: true, edition: 'custom', arch: 'aarch64', revision: '123456789abc' }).text,
+    '拾序 · Sift v1.1.2 · 自定义版 · Windows ARM64 · 调试构建 · 源码基线 123456789abc',
+  )
+})
 test('old and new names, relative calendar, natural language, exclusion', () => {
   assert.deepEqual(hits('帮我找一下今天归档的线性代数试卷，不要答案'), ['004.pdf'])
   assert.deepEqual(hits('004.pdf'), ['004.pdf'])

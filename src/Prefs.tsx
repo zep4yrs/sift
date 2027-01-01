@@ -1,8 +1,8 @@
 import { waitLabel } from './homeStatus'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ModelInstaller } from './ModelInstaller'
 import { Habits } from './Habits'
-import { version } from '../package.json'
+import { buildLabel } from './buildInfo'
 import {
   ArrowLeft,
   Overlay,
@@ -20,6 +20,7 @@ import {
 import { call, errText, modeNames, readable, type Config } from './api'
 import {
   ChevronRight,
+  Copy,
   Compass,
   FolderOpen,
   LogOut,
@@ -55,6 +56,24 @@ export function Prefs({
   const alerts = s.notices.filter((n) => tab !== 'main' || n !== auto?.halt?.reason)
   const [notices, showNotices] = useState('')
   const [confirmClear, setConfirmClear] = useState(false)
+  const [manualCopy, setManualCopy] = useState(false)
+  const versionField = useRef<HTMLTextAreaElement>(null)
+  const build = buildLabel(s.build)
+  useEffect(() => {
+    if (manualCopy) {
+      versionField.current?.focus()
+      versionField.current?.select()
+    }
+  }, [manualCopy])
+  const copyVersion = async () => {
+    try {
+      await navigator.clipboard.writeText(build.text)
+      notify('已复制版本信息')
+    } catch {
+      notify('')
+      setManualCopy(true)
+    }
+  }
   const c = s.config
   const [installModel, showModel] = useState(false)
   const pause = () =>
@@ -113,6 +132,15 @@ export function Prefs({
         <div className="files-title">
           <IconBtn icon={ArrowLeft} label="返回圆环" onClick={() => go('home')} />
           <h1>设置</h1>
+          <button
+            className="plain build-copy"
+            aria-label="复制版本信息"
+            title={build.text}
+            onClick={copyVersion}
+          >
+            {build.label}
+            <Copy size={14} />
+          </button>
           <span className="grow" />
           <button className="secondary" onClick={() => setup(0)}>
             <SlidersHorizontal size={16} />
@@ -422,7 +450,7 @@ export function Prefs({
               <div className="setting-row">
                 <MonitorCog />
                 <span className="info-lines">
-                  <strong>拾序 · Sift {version} · Windows x64</strong>
+                  <strong>仅在本机处理</strong>
                   <small>
                     文件名、路径、样例和操作记录仅保存在此设备。关闭程序后，已归档文件仍留在原生目录。
                   </small>
@@ -438,6 +466,18 @@ export function Prefs({
             </>
           )}
         </div>
+        {manualCopy && (
+          <Overlay title="请按 Ctrl+C 复制版本信息" close={() => setManualCopy(false)}>
+            <textarea
+              className="build-text"
+              ref={versionField}
+              aria-label="版本信息"
+              value={build.text}
+              readOnly
+              rows={3}
+            />
+          </Overlay>
+        )}
         {notices && (
           <Overlay wide title="开源组件与模型许可" close={() => showNotices('')}>
             <pre className="legal-copy">{notices}</pre>

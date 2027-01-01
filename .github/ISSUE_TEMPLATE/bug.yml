@@ -9,6 +9,7 @@ body:
     id: environment
     attributes:
       label: 软件版本、标准版或 Lite、Windows 版本
+      description: 点击“设置”标题旁的版本号，粘贴复制的构建信息，再补充 Windows 版本。
     validations:
       required: true
   - type: textarea
